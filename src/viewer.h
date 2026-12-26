@@ -114,6 +114,7 @@ class Viewer {
   std::optional<Next> next_;
   bool orders_ = true;
   std::string order_;
+  bool told_name_ = false, told_frames_ = false;  // By the client, of the one on screen.
   bool calm_ = false;       // It is shown out of combat until the client has set its frames up.
   bool moved_ = false;      // The one on screen came without a login.
   bool switching_ = false;  // From the yes to an order until the new character is on screen.

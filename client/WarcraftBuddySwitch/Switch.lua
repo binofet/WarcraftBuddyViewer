@@ -51,7 +51,7 @@ local function settle(guid, name)
     if shown and shown ~= guid then
         for i = 1, NUM_CHAT_WINDOWS do _G["ChatFrame" .. i]:Clear() end
         GameTooltip:Hide()
-        SetPortraitTexture(PlayerPortrait, "player")  -- Else the last one's face stays until the new one is loaded.
+        PlayerPortrait:SetTexture(nil)  -- Else the last one's face stays until the new one is loaded.
         meter(guid, name)
     end
     shown = guid
@@ -72,12 +72,31 @@ telling:SetScript("OnUpdate", function(self)
     SendAddonMessage("wb-shows", name, "WHISPER", name)
 end)
 
+-- The stock raid groups come and go some frames after the group does, and in combat not at all. The viewer holds combat
+-- back until they stand as they should, so it has to know how they stand.
+local frames
+local watching = CreateFrame("Frame")
+watching:SetScript("OnUpdate", function()
+    local out = 0
+    for i = 1, NUM_RAID_PULLOUT_FRAMES or 0 do
+        if _G["RaidPullout" .. i]:IsShown() then out = 1 end
+    end
+    local now = GetNumRaidMembers() .. " " .. out
+    if now ~= frames then
+        frames = now
+        SendAddonMessage("wb-frames", now, "WHISPER", UnitName("player"))
+    end
+end)
+
 local f = CreateFrame("Frame")
 f:RegisterEvent("PLAYER_ENTERING_WORLD")
 f:RegisterEvent("UNIT_NAME_UPDATE")
 f:SetScript("OnEvent", function(_, event, unit)
     if event == "UNIT_NAME_UPDATE" and unit ~= "player" then return end
-    if event == "PLAYER_ENTERING_WORLD" then telling:Show() end
+    if event == "PLAYER_ENTERING_WORLD" then
+        telling:Show()
+        frames = nil
+    end
     local guid, name = own()
     if guid then settle(guid, name) end
 end)

@@ -170,12 +170,12 @@ void Gait::objects(uint16_t op, ByteView body, bool& created) {
         present_ = created = false;
         lift();
       }
-    if (b.guid != self_ || b.kind == 0) continue;
-    lift();
-    if (b.unit_flags) {
+    if (b.guid == self_ && b.unit_flags) {
       unit_flags_ = *b.unit_flags;
       told_flags_ = true;
     }
+    if (b.guid != self_ || b.kind == 0) continue;
+    lift();
     if (b.creates()) present_ = created = b.type == 4 && (b.update_flags & 0x21) == 0x21;
     if (b.living) {
       rooted_ = b.living->flags & moving::kRoot;

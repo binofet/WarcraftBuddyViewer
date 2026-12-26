@@ -486,6 +486,7 @@ void Viewer::leave() {
   moved_ = next_->transfer;
   if (moved_ && gait_) calm(old);
   calm_ = moved_;
+  told_name_ = told_frames_ = false;
   Pose to = next_->pose;
   next_.reset();
   notes_about(opt_.name + " " + std::to_string(opt_.guid));
@@ -819,8 +820,16 @@ void Viewer::hear(ByteView body) {
     text = text.substr(at + kShows.size());
     text.erase(text.find_last_not_of(' ') + 1);
     log_line("Client shows %s", text.c_str());
-    if (stage_ == Stage::Live) fight_on();
+    told_name_ = true;
   }
+  constexpr std::string_view kFrames = "wb-frames ";
+  if (auto at = text.find(kFrames); at != std::string::npos) {
+    // How many are in the raid, and whether the raid groups are on screen.
+    size_t raid = group_ && group_->raid ? group_->members.size() + 1 : 0;
+    std::string want = std::to_string(raid) + (raid ? " 1" : " 0");
+    told_frames_ = text.compare(at + kFrames.size(), want.size() + 1, want + ' ') == 0;
+  }
+  if (stage_ == Stage::Live && told_name_ && told_frames_) fight_on();
 }
 
 // Without a login the client takes these only for a character that is already there.

@@ -50,6 +50,11 @@ static void walking() {
   Gait g(kMe, 1);
   CHECK(!g.own(op::MSG_MOVE_START_FORWARD, step(1, 0, 10), 0, 0));  // Not in the world yet.
   CHECK(g.server(op::SMSG_UPDATE_OBJECT, me_there(), 0));
+  // The flags the server gives, and only its own.
+  g.server(op::SMSG_UPDATE_OBJECT, one_value(kMe, kUnitFlags, kInCombat | 8), 0);
+  CHECK(g.told_flags() && g.unit_flags() == (kInCombat | 8));
+  g.server(op::SMSG_UPDATE_OBJECT, one_value(kMe + 1, kUnitFlags, 8), 0);
+  CHECK(!g.told_flags() && g.unit_flags() == (kInCombat | 8));
   auto p = g.own(op::MSG_MOVE_START_FORWARD, step(1, 0, 10), 0, 0);
   CHECK(p && p->op == op::MSG_MOVE_START_FORWARD && p->body == step(1, 0, 10));
   p = g.own(op::MSG_MOVE_HEARTBEAT, step(1, 200, 11), 200'000, 0);
