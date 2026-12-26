@@ -1,0 +1,6 @@
+/build*/
+/local-data/
+/takes/
+*.local.sh
+*.spc
+__pycache__/
