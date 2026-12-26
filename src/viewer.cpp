@@ -334,12 +334,12 @@ void Viewer::on_sample_step() {
 void Viewer::on_sample(const Frame& frame) {
   switch (sample_for_) {
     case For::Start:
-      frame_ = frame;
+      frame_ = frame, frame_us_ = mono_us();
       if (!frame.self.known()) return finish("buddy has no current race or class for the viewer avatar");
       listen_here();
       break;
     case For::List:
-      frame_ = frame;
+      frame_ = frame, frame_us_ = mono_us();
       send(op::SMSG_CHAR_ENUM, character_list(frame));
       note("step: told its characters");
       break;
@@ -497,6 +497,7 @@ void Viewer::leave() {
   gait_.reset();
   spells_.reset();
   states_.clear();
+  scored_ = false;
   states_seen_.reset();
   if (moved_) {
     // Out of the old one's group now, while nobody looks: the client writes a line for each member.
@@ -690,7 +691,7 @@ void Viewer::on_client(uint32_t op, ByteView body) {
 // ---- The picture ----
 
 void Viewer::enter(const Frame& frame) {
-  frame_ = frame;
+  frame_ = frame, frame_us_ = mono_us();
   learn(frame);
   if (!moved_) send(op::SMSG_LOGIN_VERIFY_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
   if (moved_) {
@@ -759,6 +760,7 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
   switch (op) {
     case op::SMSG_INIT_WORLD_STATES:
       states_.clear();
+      scored_ = true;
       r.skip(12);
       for (uint16_t left = r.u16(); left && r.ok(); --left) {
         uint32_t id = r.u32();
@@ -874,6 +876,7 @@ void Viewer::beside(const Frame& next) {
     return finish("live buddy feed stopped: the watched character changed maps");
   Frame before = std::move(frame_);
   frame_ = next;
+  int64_t since_us = std::max(mono_us() - std::exchange(frame_us_, mono_us()), kSampleUs / 2);
   learn(next);
   for (auto& [key, question] : std::map(open_)) answer(question.first, question.second);
   bool on_taxi = gait_->unit_flags() & kOnTaxi;
@@ -883,12 +886,13 @@ void Viewer::beside(const Frame& next) {
     constexpr double kFlight = 16;  // Yards. agent-wow: a taxi makes 32 a second, and one sample may be missing.
     double way = std::hypot(double{next.pose.x} - before.pose.x, double{next.pose.y} - before.pose.y,
                             double{next.pose.z} - before.pose.z);
-    if (way > kFlight)
+    // A busy source answers late, and then it has flown further.
+    if (way > kFlight * std::max(1.0, on_taxi ? static_cast<double>(since_us) / kSampleUs : 1.0))
       send(op::MSG_MOVE_TELEPORT_ACK,
            teleport(opt_.guid, next.pose, walk_order_++, static_cast<uint32_t>((mono_us() - began_us_) / 1000)));
     else if (on_taxi) {
       // A source that does not tell the rest of a flight it was joined in.
-      send(op::SMSG_MONSTER_MOVE, glide(opt_.guid, before.pose, next.pose, walk_number_++));
+      send(op::SMSG_MONSTER_MOVE, glide(opt_.guid, before.pose, next.pose, static_cast<double>(since_us) / 1e6, walk_number_++));
       gliding_ = true;
     } else send(op::SMSG_MONSTER_MOVE, walk(opt_.guid, before.pose, next.pose, walk_number_++));
   }
@@ -949,6 +953,16 @@ void Viewer::send_group(const Group& group) {
 // The score. The source leaves zeroes out.
 void Viewer::send_states(const Frame& frame) {
   if (!frame.states) return;
+  if (!scored_ && !frame.states->empty()) {
+    // Joined in the middle, and the source did not hear the server open the score. Without that the client shows none.
+    scored_ = true;
+    states_ = *frame.states;
+    Writer w;
+    w.u32(frame.pose.map).u32(0).u32(0).u16(static_cast<uint16_t>(states_.size()));
+    for (auto& [id, value] : states_) w.u32(id).u32(static_cast<uint32_t>(value));
+    send(op::SMSG_INIT_WORLD_STATES, w.data());
+    return;
+  }
   std::map<uint32_t, int32_t> wanted = *frame.states;
   for (auto& [id, value] : states_) wanted.emplace(id, 0);
   for (auto& [id, value] : wanted) {

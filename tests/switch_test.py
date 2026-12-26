@@ -352,7 +352,7 @@ def taxi():
         time.sleep(.005)
     for one, then in zip(moves(0), moves(0)[1:]):
         # Each begins where the last one has it by then, and leads twice as far on.
-        assert one[3:6] == (0x2000, 500, 1) and one[6] - one[0] == 16 and then[0] - one[0] == 8, (one, then)
+        assert one[3:6] == (0x2000, 500, 1) and 12 < one[6] - one[0] < 20 and then[0] - one[0] == 8, (one, then)
     a.ways["flies"] = False
     while not moves(4):
         assert time.monotonic() < end
@@ -360,6 +360,34 @@ def taxi():
     n = len(r.got)
     time.sleep(1)
     assert moves(4)[-1][6] == a.x and not [o for o, _ in r.got[n:] if o in (0xDD, 0xC7)], (moves(4), a.x)
+    r.close()
+
+
+def score():
+    """Joined in the middle of a match, from a source that did not hear the score opened: the viewer opens it."""
+    class Match(Source):
+        states = {"1776": 3, "1777": 5}
+        def snapshot(self, what):
+            seen = super().snapshot(what)
+            seen["self"]["worldStates"] = self.states
+            return seen
+
+    a, b = Match(1, "Anna"), Match(2, "Bert")
+    b.states = {"1776": 4}
+    r = Run(a)
+    told = lambda: [(op, body) for op, body in list(r.got) if op in (0x2C2, 0x2C3)]
+    end = time.monotonic() + 20  # Only so that a failed test ends.
+    def until(n):
+        while len(told()) < n: assert time.monotonic() < end, told(); time.sleep(.005)
+    until(1)
+    op, body = told()[0]
+    assert op == 0x2C2 and struct.unpack("<3IH4I", body) == (0, 0, 0, 2, 1776, 3, 1777, 5), body.hex()
+    a.states = {"1776": 4, "1777": 5}
+    until(2)
+    assert told()[1:] == [(0x2C3, struct.pack("<2I", 1776, 4))], told()
+    r.order(b.order(way="transfer"))
+    until(4)  # The last score cleared, then the other one's opened.
+    assert [body[:4] for _, body in told()[2:]] == [b"\xff" * 4, bytes(4)] and told()[3][1][12:] == struct.pack("<H2I", 1, 1776, 4), told()
     r.close()
 
 
@@ -381,6 +409,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client, flights, taxi):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client, flights, taxi, score):
     test()
     print(test.__name__, "good", flush=True)

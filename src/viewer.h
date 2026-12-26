@@ -138,6 +138,7 @@ class Viewer {
 
   std::optional<Gait> gait_;
   bool created_ = false, own_steps_ = false, gliding_ = false;
+  int64_t frame_us_ = 0;  // When the newest sample came.
   int64_t began_us_ = 0;
   int64_t clock_us_ = INT64_MAX;  // From the source's clock to ours, by its quickest answer.
   struct Row {
@@ -156,6 +157,7 @@ class Viewer {
   std::set<Key> no_template_;
   std::optional<std::vector<uint32_t>> spells_;        // What the client has been told.
   std::map<uint32_t, int32_t> states_;
+  bool scored_ = false;  // The client knows whose score to draw.
   std::optional<std::map<uint32_t, int32_t>> states_seen_;
   std::optional<Group> group_;
   uint32_t group_counter_ = 0, walk_number_ = 1u << 24, walk_order_ = 0;
