@@ -820,8 +820,9 @@ void Viewer::hear(ByteView body) {
     text = text.substr(at + kShows.size());
     text.erase(text.find_last_not_of(' ') + 1);
     log_line("Client shows %s", text.c_str());
-    told_name_ = true;
+    told_name_ = stage_ == Stage::Live;
   }
+  if (stage_ != Stage::Live) return;  // It may still be speaking of the last one.
   constexpr std::string_view kFrames = "wb-frames ";
   if (auto at = text.find(kFrames); at != std::string::npos) {
     // How many are in the raid, and whether the raid groups are on screen.
@@ -829,7 +830,7 @@ void Viewer::hear(ByteView body) {
     std::string want = std::to_string(raid) + (raid ? " 1" : " 0");
     told_frames_ = text.compare(at + kFrames.size(), want.size() + 1, want + ' ') == 0;
   }
-  if (stage_ == Stage::Live && told_name_ && told_frames_) fight_on();
+  if (told_name_ && told_frames_) fight_on();
 }
 
 // Without a login the client takes these only for a character that is already there.
