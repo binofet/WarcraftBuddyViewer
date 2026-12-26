@@ -414,11 +414,13 @@ void Viewer::take_order(const std::string& line) {
   next.transfer = to["way"].text == "transfer";
   next.gender = to["gender"].text.empty() ? opt_.gender : to["gender"].text == "female";
   // The name goes into lines that others read one by one.
+  const std::string& way = to["way"].text;
+  bool known_way = way.empty() || way == "logout" || next.transfer;
   bool plain = std::none_of(next.name.begin(), next.name.end(), [](char c) { return static_cast<uint8_t>(c) < ' '; });
   if (!plain) next.name = opt_.name;
   next_ = next;
   uint64_t port = to["port"].u64();
-  if (!plain || !next.guid || next.session.empty() || !port || port > 65535) return refuse_next("the order is not complete");
+  if (!plain || !known_way || !next.guid || next.session.empty() || !port || port > 65535) return refuse_next("the order is not complete");
   if (stage_ != Stage::Live) return refuse_next("nobody is on screen yet");
   note("step: asked for the next character, %s %llu", next.name.c_str(), static_cast<unsigned long long>(next.guid));
   next_->port = static_cast<int>(port);

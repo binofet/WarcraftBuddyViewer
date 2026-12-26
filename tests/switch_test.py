@@ -12,6 +12,7 @@ from client import Rc4, exactly, login, sha
 
 VIEWER = Path(sys.argv[1]).resolve()
 NOTIFY, LOGOUT, ENUM, VERIFY, TIME = 0x1CB, 0x4D, 0x3B, 0x236, 0x390
+PENDING, WORLD, BUTTONS, STATES = 0x3F, 0x3E, 0x129, 0x2C2
 
 
 class Source:
@@ -114,6 +115,7 @@ class Run:
                 self.got.append((op, body))
                 if op in (0xFD, LOGOUT): self.send(0x37)
                 if op == ENUM: self.send(0x3D, body[1:9])
+                if op == WORLD: self.send(0xDC)
                 if op == TIME: self.send(0x391, body + bytes(4))
         except OSError: pass
         except EOFError: pass
@@ -142,6 +144,7 @@ def refusals():
     port.bind(("127.0.0.1", 0))
     cases = [("not json", "the order is not complete"), ({"other": 1}, "the order is not complete"),
              (b.order(port=0), "the order is not complete"), (b.order(name="Be\nLeft Anna"), "the order is not complete"),
+             (b.order(way="on foot"), "the order is not complete"),
              (b.order(port=port.getsockname()[1]), "describe: "),
              (b.order(characterGuid="3"), "another character"), (b.order(sessionId="other"), "another session"),
              (Source(2, "Berta", packets=False).order(), "no packets"), (Source(2, "Berta", race=0).order(), "no race or class"),
@@ -195,6 +198,42 @@ def order_of_lines():
         cut = next(i for i, (op, _) in enumerate(got) if op == LOGOUT)
         assert set(whose(got[:cut])) <= {str(old.guid)} and set(whose(got[cut:])) == {str(new.guid)}, (whose(got), cut)
         assert struct.unpack_from("<Q", next(body for op, body in got if op == ENUM), 1)[0] == new.guid
+    r.close()
+
+
+def transfers():
+    # Without a logout, and with one in between: each way leaves the next one free.
+    a, b = Source(1, "Anna"), Source(2, "Berta")
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    seen = {a: 1, b: 0}
+    for turn, way in enumerate(("transfer", "transfer", "logout", "transfer", "logout", "logout", "transfer")):
+        old, new = (a, b) if turn % 2 == 0 else (b, a)
+        while whose(r.got)[-1:] != [str(old.guid)]: time.sleep(.005)
+        n, m = len(r.lines()), len(r.got)
+        r.order(new.order(way=way))
+        seen[new] += 1
+        r.wait(f"attached live to {new.name} in", seen[new])
+        while whose(r.got)[-1] != str(new.guid): time.sleep(.005)
+        ops, part = [op for op, _ in r.got[m:]], r.lines()[n:]
+        moved = way == "transfer"
+        assert [op in ops for op in (PENDING, WORLD, LOGOUT, ENUM, VERIFY)] == [moved, moved, not moved, not moved, not moved], ops
+        cut = ops.index(WORLD if moved else LOGOUT)
+        assert set(whose(r.got[m:][:cut])) <= {str(old.guid)} and set(whose(r.got[m:][cut:])) == {str(new.guid)}
+        assert [l for l in part if "accepted" in l or "Left" in l] == [f"Next character {new.name} accepted", f"Left {old.name}"]
+        if moved: assert STATES in ops[cut:] and bytes([2]) in [body for op, body in r.got[m:] if op == BUTTONS]
+    # The client tells whom it shows. Its other whispers are nobody's business.
+    r.send(0x95, struct.pack("<II", 7, 0xFFFFFFFF) + b"Berta\0hello\0")
+    r.send(0x95, struct.pack("<II", 7, 0xFFFFFFFF) + b"Berta\0wb-shows\tBerta\0")
+    r.wait("Client shows Berta\n")
+    assert "hello" not in r.text()
+    r.close()
+    # The new source dies while the client is on its way.
+    a, b = Source(1, "Anna"), Source(2, "Berta", dies_at="packets-start")
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    r.order(b.order(way="transfer"))
+    assert r.viewer.wait(20) == 1 and "Next character Berta lost: live buddy feed stopped" in r.text()
     r.close()
 
 
@@ -264,6 +303,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, deaths, old_dies, slow_client):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client):
     test()
     print(test.__name__, "good", flush=True)

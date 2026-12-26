@@ -40,6 +40,14 @@ out to its character list. Somebody has to choose the character there, as at the
 start without the login. If the new source goes before its character is on screen, the line is
 `Next character NAME lost: REASON`, and the program ends with 1.
 
+`"way": "transfer"` does it without the list, in a fraction of the time: to the client it is a journey to another map.
+It then keeps what it learned at its login, and the add-on in [client/WarcraftBuddySwitch](client/WarcraftBuddySwitch)
+puts right what of that can be seen: the name, the side, the group number, the damage meter, the chat, the bars. What
+stays the first one's: the tabs of the spell book, and what `UnitName`, `UnitClass`, `UnitRace` and `UnitFactionGroup`
+say of the player to other add-ons. The two ways may follow each other in any order; `"way": "logout"` is the default.
+
+With the add-on every entry, by either way, ends with the line `Client shows NAME`, which the client itself has sent.
+
 ## Tables of your own
 
 The client asks about items and creatures that no packet has explained. The answers are not part of this repository.
