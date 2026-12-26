@@ -298,7 +298,7 @@ void Viewer::on_sample_step() {
       !(*reply)["observationOnly"].truth())
     return finish("live buddy feed stopped: buddy session changed");
   if (!(*reply)["packets"].truth())
-    return finish("live buddy feed stopped: this source has only samples, and none of the server's packets");
+    return finish("live buddy feed stopped: the watched character's client is too old, it does not pass on the server's packets");
   if (sample_step_ == 1) {
     sample_step_ = 2;
     return sampling_.ask("buddy-world.snapshot", "{}");
