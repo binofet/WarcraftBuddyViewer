@@ -1,0 +1,4 @@
+## Interface: 30300
+## Title: Warcraft Buddy Switch
+## Notes: Puts the interface right when the viewer shows another character without a login.
+Switch.lua

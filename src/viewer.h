@@ -55,6 +55,8 @@ class Viewer {
   void refuse_next(const std::string& why);
   void accept_next();
   void leave();
+  void arrive();
+  void hear(ByteView body);  // In the new world, without a login.
 
   // The client.
   bool listen_here();
@@ -104,10 +106,13 @@ class Viewer {
     uint64_t guid = 0;
     uint8_t gender = 0;
     std::string session, name;
+    bool transfer = false;
+    Pose pose;
   };
   std::optional<Next> next_;
   bool orders_ = true;
   std::string order_;
+  bool moved_ = false;      // The one on screen came without a login.
   bool switching_ = false;  // From the yes to an order until the new character is on screen.
   int switches_ = 0;
   int sample_step_ = 0;
@@ -118,7 +123,7 @@ class Viewer {
   int64_t sample_began_ns_ = 0, next_sample_us_ = 0;
   Frame frame_;  // The last sample.
 
-  enum class Stage { Auth, Select, Entering, Picture, Live, Leaving };
+  enum class Stage { Auth, Select, Moving, Entering, Picture, Live, Leaving };
   Stage stage_ = Stage::Auth;
   uint32_t auth_seed_ = 0;
   std::optional<Rc4> to_client_, from_client_;

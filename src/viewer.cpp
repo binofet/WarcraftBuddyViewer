@@ -411,6 +411,7 @@ void Viewer::take_order(const std::string& line) {
   next.guid = to["characterGuid"].u64();
   next.session = to["sessionId"].text;
   next.name = to["name"].text.empty() ? opt_.name : to["name"].text;
+  next.transfer = to["way"].text == "transfer";
   next.gender = to["gender"].text.empty() ? opt_.gender : to["gender"].text == "female";
   // The name goes into lines that others read one by one.
   bool plain = std::none_of(next.name.begin(), next.name.end(), [](char c) { return static_cast<uint8_t>(c) < ' '; });
@@ -449,6 +450,7 @@ void Viewer::on_next_step() {
   auto frame = read_frame(*reply, next_->guid, next_->gender, why);
   if (!frame) return refuse_next(why);
   if (!frame->self.known()) return refuse_next("it has no race or class yet");
+  next_->pose = frame->pose;
   accept_next();
 }
 
@@ -478,6 +480,8 @@ void Viewer::leave() {
   opt_.session = next_->session;
   opt_.gender = next_->gender;
   opt_.rpc_port = next_->port;
+  moved_ = next_->transfer;
+  Pose to = next_->pose;
   next_.reset();
   notes_about(opt_.name + " " + std::to_string(opt_.guid));
   number_ = 0;
@@ -488,6 +492,14 @@ void Viewer::leave() {
   spells_.reset();
   states_.clear();
   states_seen_.reset();
+  if (moved_) {
+    // Out of the old one's group now, while nobody looks: the client writes a line for each member.
+    if (group_) send_group(Group{});
+    stage_ = Stage::Moving;
+    send(op::SMSG_TRANSFER_PENDING, Writer().u32(to.map));
+    send(op::SMSG_NEW_WORLD, Writer().u32(to.map).f32(to.x).f32(to.y).f32(to.z).f32(to.o));
+    return;
+  }
   group_.reset();
   stage_ = Stage::Select;
   send(op::SMSG_LOGOUT_COMPLETE, {});
@@ -647,6 +659,13 @@ void Viewer::on_client(uint32_t op, ByteView body) {
       note("step: character chosen");
       sample(For::Enter);
       break;
+    case op::MSG_MOVE_WORLDPORT_ACK:
+      if (stage_ != Stage::Moving) break;
+      stage_ = Stage::Entering;
+      note("step: the client is in the new world");
+      sample(For::Enter);
+      break;
+    case op::CMSG_MESSAGECHAT: hear(body); break;
     case op::CMSG_TIME_SYNC_RESP: note("step: the client keeps time"); break;
     case op::CMSG_PING:
       if (body.size() == 8) send(op::SMSG_PONG, body.first(4));
@@ -666,11 +685,18 @@ void Viewer::on_client(uint32_t op, ByteView body) {
 void Viewer::enter(const Frame& frame) {
   frame_ = frame;
   learn(frame);
-  send(op::SMSG_LOGIN_VERIFY_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
+  if (!moved_) send(op::SMSG_LOGIN_VERIFY_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
+  if (moved_) {
+    // What belongs to the last place stays until the server says otherwise. The starting picture brings the new place's.
+    // No map: a recording may lack the list, and the client would then show a score of which it knows half.
+    send(op::SMSG_INIT_WORLD_STATES, Writer().u32(~0u).u32(0).u32(0).u16(0));
+    send(op::SMSG_WEATHER, Writer().u32(0).f32(0).u8(1));
+    for (uint32_t timer : {0, 1, 2}) send(op::SMSG_STOP_MIRROR_TIMER, Writer().u32(timer));  // Fatigue, breath, fire.
+  }
   // The server sends both before the character itself.
   if (frame.spells) send(op::SMSG_INITIAL_SPELLS, initial_spells(*frame.spells));
   spells_ = frame.spells;
-  if (frame.buttons) send(op::SMSG_ACTION_BUTTONS, action_buttons(*frame.buttons));
+  if (frame.buttons && !moved_) send(op::SMSG_ACTION_BUTTONS, action_buttons(*frame.buttons));
   began_us_ = mono_us();
   gait_.emplace(opt_.guid, frame.pose.map);
   stage_ = Stage::Picture;
@@ -679,6 +705,7 @@ void Viewer::enter(const Frame& frame) {
 
 void Viewer::attach() {
   if (!created_) note("the starting picture has no watched character");
+  if (moved_) arrive();
   send(op::SMSG_TIME_SYNC_REQ, Writer().u32(0));
   if (frame_.group) send_group(*frame_.group);
   // The starting picture has the field, but not the message to a player who already sits.
@@ -758,6 +785,33 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
     off.push_back(0);
     send(op::SMSG_CLIENT_CONTROL_UPDATE, off);
   }
+}
+
+// An add-on whispers what the client shows. A person never can: nobody types here.
+void Viewer::hear(ByteView body) {
+  std::string text(body.begin(), body.end());
+  for (char& c : text)
+    if (static_cast<uint8_t>(c) < ' ') c = ' ';
+  note("client says: %s", text.c_str());
+  constexpr std::string_view kShows = "wb-shows ";
+  if (auto at = text.find(kShows); at != std::string::npos) {
+    text = text.substr(at + kShows.size());
+    text.erase(text.find_last_not_of(' ') + 1);
+    log_line("Client shows %s", text.c_str());
+  }
+}
+
+// Without a login the client takes these only for a character that is already there.
+void Viewer::arrive() {
+  if (frame_.spells) send(op::SMSG_INITIAL_SPELLS, initial_spells(*frame_.spells));
+  // As a server does when the talents are switched: 2 clears all slots, 1 fills them. An empty slot in a list clears none.
+  send(op::SMSG_ACTION_BUTTONS, Writer().u8(2));
+  if (frame_.buttons) {
+    Bytes list = action_buttons(*frame_.buttons);
+    list[0] = 1;
+    send(op::SMSG_ACTION_BUTTONS, list);
+  }
+  send(op::SMSG_NAME_QUERY_RESPONSE, name_reply(frame_.self));
 }
 
 // Each packet at its own time, one delay behind. A client that does not read holds them up, and nothing is dropped.
