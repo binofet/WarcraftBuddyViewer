@@ -31,6 +31,9 @@ The client asks about items and creatures that no packet has explained. The answ
 [src/templates.h](src/templates.h) says where they are looked for and how they are laid out. Without them a take goes
 on; some names and loot lines are then missing.
 
+`tools/make_items.py` makes the items from AzerothCore's `item_template.sql`. There is no tool here yet for creatures
+and maps.
+
 ## Tests
 
 - `build/view_test`: the parts by themselves, with made-up data.
