@@ -158,15 +158,16 @@ Viewer::~Viewer() {
 void Viewer::finish(const std::string& why) {
   if (over_) return;
   over_ = true;
+  if (switching_) log_line("Next character %s lost: %s", (next_ ? next_->name : opt_.name).c_str(), why.c_str());
   log_line("%s", why.c_str());
   note("%s", why.c_str());
   note("packets %llu, own steps %llu, ours and left out %llu, unknown and passed on %llu, numbers skipped %llu",
        static_cast<unsigned long long>(seen_.packets), static_cast<unsigned long long>(seen_.own),
        static_cast<unsigned long long>(seen_.refused), static_cast<unsigned long long>(seen_.unknown),
        static_cast<unsigned long long>(seen_.gaps));
-  note("largest: packet late by %.1f ms, client not reading for %.1f ms with %zu bytes waiting, %zu questions open, "
+  note("%d switches; largest: packet late by %.1f ms, client not reading for %.1f ms with %zu bytes waiting, %zu questions open, "
        "%zu answers kept, sample %zu bytes, packet reply %zu bytes",
-       static_cast<double>(seen_.latest_us) / 1000, static_cast<double>(seen_.stuck_us) / 1000, seen_.waiting,
+       switches_, static_cast<double>(seen_.latest_us) / 1000, static_cast<double>(seen_.stuck_us) / 1000, seen_.waiting,
        seen_.asked, answers_.size(), sampling_.largest(), feeding_.largest());
 }
 
@@ -272,7 +273,9 @@ int Viewer::run() {
     }
     if (!feeding_.busy() && now >= next_ask_us_) ask_packets(false);
     if (stage_ == Stage::Live) play();
-    if (!lost_.empty() && (rows_.empty() || stage_ != Stage::Live)) finish(lost_);
+    if (stage_ == Stage::Leaving && out_.empty()) leave();
+    // While another is asked for, its answer decides whether this was the end.
+    if (!lost_.empty() && !next_ && (rows_.empty() || stage_ != Stage::Live)) finish(lost_);
   }
   return 1;  // A take has no good end of its own: the recorder stops it, or something was lost.
 }
@@ -387,96 +390,107 @@ void Viewer::read_orders() {
   ssize_t n = read(STDIN_FILENO, part, sizeof part);
   if (n < 0 && (errno == EINTR || errno == EAGAIN)) return;
   if (n <= 0) {
-    orders_ = false;
+    orders_ = false;  // Nobody will ask for another.
     return;
   }
   order_.append(part, static_cast<size_t>(n));
-  for (size_t end; (end = order_.find('\n')) != std::string::npos; order_.erase(0, end + 1)) {
-    auto order = Json::parse(order_.substr(0, end));
-    if (!order || !(*order)["next"]) {
-      note("an order nobody understands: %s", order_.substr(0, end).c_str());
-      continue;
-    }
-    const Json& to = (*order)["next"];
-    Next next;
-    next.port = static_cast<int>(to["port"].u32());
-    next.guid = to["characterGuid"].u64();
-    next.session = to["sessionId"].text;
-    next.how = to["how"].text;
-    next.step = 1;
-    if (stage_ != Stage::Live) {
-      refuse_next("nobody is on screen yet");
-      continue;
-    }
-    note("step: asked for the next character, %llu", static_cast<unsigned long long>(next.guid));
-    next_ = next;
-    asking_.move_to(next.port);
-    asking_.ask("session.describe", "{}");
+  for (size_t end; (end = order_.find('\n')) != std::string::npos;) {
+    std::string line = order_.substr(0, end);
+    order_.erase(0, end + 1);
+    take_order(line);
   }
 }
 
-void Viewer::refuse_next(const std::string& why) {
-  note("the next character does not come: %s", why.c_str());
-  next_.reset();
+void Viewer::take_order(const std::string& line) {
+  // One at a time, and the last word counts.
+  if (next_) refuse_next("another order came");
+  auto order = Json::parse(line);
+  const Json none;
+  const Json& to = order ? (*order)["next"] : none;
+  Next next;
+  next.guid = to["characterGuid"].u64();
+  next.session = to["sessionId"].text;
+  next.name = to["name"].text.empty() ? opt_.name : to["name"].text;
+  next.gender = to["gender"].text.empty() ? opt_.gender : to["gender"].text == "female";
+  // The name goes into lines that others read one by one.
+  bool plain = std::none_of(next.name.begin(), next.name.end(), [](char c) { return static_cast<uint8_t>(c) < ' '; });
+  if (!plain) next.name = opt_.name;
+  next_ = next;
+  uint64_t port = to["port"].u64();
+  if (!plain || !next.guid || next.session.empty() || !port || port > 65535) return refuse_next("the order is not complete");
+  if (stage_ != Stage::Live) return refuse_next("nobody is on screen yet");
+  note("step: asked for the next character, %s %llu", next.name.c_str(), static_cast<unsigned long long>(next.guid));
+  next_->port = static_cast<int>(port);
+  next_->step = 1;
+  asking_.move_to(next_->port);
+  asking_.ask("session.describe", "{}");
 }
 
-// The old source plays on until the new one has shown whom it was asked for.
+void Viewer::refuse_next(const std::string& why) {
+  log_line("Next character %s refused: %s", next_->name.c_str(), why.c_str());
+  note("Next character %s refused: %s", next_->name.c_str(), why.c_str());
+  next_.reset();
+  asking_.move_to(0);
+}
+
 void Viewer::on_next_step() {
   std::string why;
   auto reply = asking_.take(why);
   if (!next_) return;
   if (!reply) return refuse_next(why);
   if (next_->step == 1) {
-    if ((*reply)["characterGuid"].u64() != next_->guid || (*reply)["sessionId"].text != next_->session ||
-        !(*reply)["observationOnly"].truth() || !(*reply)["packets"].truth())
-      return refuse_next("another character, another session, or no packets");
+    if ((*reply)["characterGuid"].u64() != next_->guid) return refuse_next("the source shows another character");
+    if ((*reply)["sessionId"].text != next_->session) return refuse_next("the source has another session");
+    if (!(*reply)["observationOnly"].truth()) return refuse_next("the source is not for observation only");
+    if (!(*reply)["packets"].truth()) return refuse_next("the source has no packets");
     next_->step = 2;
     return asking_.ask("buddy-world.snapshot", "{}");
   }
-  auto frame = read_frame(*reply, next_->guid, opt_.gender, why);
+  auto frame = read_frame(*reply, next_->guid, next_->gender, why);
   if (!frame) return refuse_next(why);
   if (!frame->self.known()) return refuse_next("it has no race or class yet");
-  switch_over(*frame);
+  accept_next();
 }
 
-void Viewer::switch_over(const Frame& frame) {
-  Next next = *next_;
-  next_.reset();
-  uint64_t before = std::exchange(opt_.guid, next.guid);
-  opt_.session = next.session;
-  sampling_.move_to(next.port);
-  feeding_.move_to(next.port);
+// From here on nothing of the old source is asked for or played. What is on its way to the client still arrives.
+void Viewer::accept_next() {
+  log_line("Next character %s accepted", next_->name.c_str());
+  note("step: accepted, %zu packets of the old one not played, %zu bytes still on their way", rows_.size(), out_.size());
+  switching_ = true;
+  stage_ = Stage::Leaving;
+  rows_.clear();
+  lost_.clear();
+  sampling_.move_to(next_->port);
+  feeding_.move_to(next_->port);
   sample_step_ = 0;
   sample_next_.clear();
   sample_again_.reset();
-  rows_.clear();
+  next_ask_us_ = INT64_MAX;
+}
+
+// The client has everything of the old one's. It keeps names and other answers over a logout, and so do we.
+void Viewer::leave() {
+  log_line("Left %s", opt_.name.c_str());
+  note("step: left %s; switch %d, %zu answers and %zu people kept, %zu questions open", opt_.name.c_str(), ++switches_,
+       answers_.size(), people_.size(), open_.size());
+  opt_.name = next_->name;
+  opt_.guid = next_->guid;
+  opt_.session = next_->session;
+  opt_.gender = next_->gender;
+  opt_.rpc_port = next_->port;
+  next_.reset();
+  notes_about(opt_.name + " " + std::to_string(opt_.guid));
   number_ = 0;
   clock_us_ = INT64_MAX;
   last_due_us_ = INT64_MIN;
-  next_ask_us_ = INT64_MAX;
   created_ = own_steps_ = false;
   gait_.reset();
-  open_.clear();
   spells_.reset();
   states_.clear();
   states_seen_.reset();
-  lost_.clear();
-  std::set<uint64_t> gone = std::exchange(there_, {});
-  note("step: switching, %s, %zu objects were there", next.how.empty() ? "logout" : next.how.c_str(), gone.size());
-  if (next.how == "stay" || next.how == "keep") {
-    for (uint64_t guid : gone)
-      if (next.how == "stay" || guid != before) send(op::SMSG_DESTROY_OBJECT, Writer().u64(guid).u8(0));
-    enter(frame, false);
-  } else if (next.how == "world") {
-    frame_ = frame;
-    send(op::SMSG_TRANSFER_PENDING, Writer().u32(frame.pose.map));
-    send(op::SMSG_NEW_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
-    stage_ = Stage::Moving;
-  } else {
-    group_.reset();
-    stage_ = Stage::Select;
-    send(op::SMSG_LOGOUT_COMPLETE, {});
-  }
+  group_.reset();
+  stage_ = Stage::Select;
+  send(op::SMSG_LOGOUT_COMPLETE, {});
 }
 
 // ---- The client ----
@@ -633,11 +647,6 @@ void Viewer::on_client(uint32_t op, ByteView body) {
       note("step: character chosen");
       sample(For::Enter);
       break;
-    case op::MSG_MOVE_WORLDPORT_ACK:
-      if (stage_ != Stage::Moving) break;
-      note("step: the client is in the new world");
-      enter(Frame(frame_), false);
-      break;
     case op::CMSG_TIME_SYNC_RESP: note("step: the client keeps time"); break;
     case op::CMSG_PING:
       if (body.size() == 8) send(op::SMSG_PONG, body.first(4));
@@ -654,11 +663,10 @@ void Viewer::on_client(uint32_t op, ByteView body) {
 
 // ---- The picture ----
 
-void Viewer::enter(const Frame& frame, bool login) {
+void Viewer::enter(const Frame& frame) {
   frame_ = frame;
-  moved_ = !login;
   learn(frame);
-  if (login) send(op::SMSG_LOGIN_VERIFY_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
+  send(op::SMSG_LOGIN_VERIFY_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
   // The server sends both before the character itself.
   if (frame.spells) send(op::SMSG_INITIAL_SPELLS, initial_spells(*frame.spells));
   spells_ = frame.spells;
@@ -672,12 +680,6 @@ void Viewer::enter(const Frame& frame, bool login) {
 void Viewer::attach() {
   if (!created_) note("the starting picture has no watched character");
   send(op::SMSG_TIME_SYNC_REQ, Writer().u32(0));
-  if (moved_) {
-    // Without a login the client takes spellbook, bars and name only for a character that is already there.
-    if (frame_.spells) send(op::SMSG_INITIAL_SPELLS, initial_spells(*frame_.spells));
-    if (frame_.buttons) send(op::SMSG_ACTION_BUTTONS, action_buttons(*frame_.buttons));
-    send(op::SMSG_NAME_QUERY_RESPONSE, name_reply(frame_.self));
-  }
   if (frame_.group) send_group(*frame_.group);
   // The starting picture has the field, but not the message to a player who already sits.
   constexpr uint8_t kLastStandState = 9;  // UnitStandStateType: submerged.
@@ -690,6 +692,7 @@ void Viewer::attach() {
   send_states(frame_);
   log_line("Viewer attached live to %s in %s", opt_.name.c_str(), map_name(frame_.pose.map).c_str());
   note("step: attached");
+  switching_ = false;
   stage_ = Stage::Live;
   next_sample_us_ = mono_us() + kSampleUs;
 }
@@ -717,14 +720,6 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
     send(op, body);
     if (Key key = told(op, body); key.second) answers_[key] = Bytes(body.begin(), body.end());
   }
-  if (op == op::SMSG_DESTROY_OBJECT) there_.erase(Reader(body).u64());
-  if (op == op::SMSG_UPDATE_OBJECT || op == op::SMSG_COMPRESSED_UPDATE_OBJECT)
-    if (auto blocks = read_objects(body, op == op::SMSG_COMPRESSED_UPDATE_OBJECT))
-      for (const ObjectBlock& b : *blocks) {
-        if (b.creates()) there_.insert(b.guid);
-        if (b.kind == 4)
-          for (uint64_t guid : b.list) there_.erase(guid);
-      }
   Reader r{body};
   switch (op) {
     case op::SMSG_INIT_WORLD_STATES:

@@ -69,8 +69,10 @@ void note(const char* format, ...) {
   put(notes_fd, stamp().substr(0, 19) + "." + ms + notes_who + text + "\n");
 }
 
+void notes_about(const std::string& watched) { notes_who = "[" + std::to_string(getpid()) + " " + watched + "] "; }
+
 void open_notes(const std::string& watched) {
-  notes_who = "[" + std::to_string(getpid()) + " " + watched + "] ";
+  notes_about(watched);
   std::string path;
   if (const char* named = getenv("WB_VIEW_NOTES")) {
     path = named;

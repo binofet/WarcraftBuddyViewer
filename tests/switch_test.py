@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Changing the character in one client: a made-up client, made-up sources, no game and no recording.
+
+switch_test.py VIEWER
+"""
+import base64, hashlib, json, os, re, select, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from client import Rc4, exactly, login, sha
+
+VIEWER = Path(sys.argv[1]).resolve()
+NOTIFY, LOGOUT, ENUM, VERIFY, TIME = 0x1CB, 0x4D, 0x3B, 0x236, 0x390
+
+
+class Source:
+    """One character's reader. Its packets are notices "GUID:COUNT", so the client can tell whose they are."""
+
+    def __init__(self, guid, name, **ways):
+        self.guid, self.name, self.count, self.asked = guid, name, 0, []
+        self.ways = dict(guid=guid, session=f"made-up-{guid}", packets=True, race=1, present=True, dies_at=None, size=0, hangs=False) | ways
+        source = self
+
+        class Serve(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+
+            def do_POST(self):
+                asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                what = asked["method"].split(".")[1] + ("-start" if asked["params"].get("start") else "")
+                source.asked.append(what)
+                while source.ways["hangs"]: time.sleep(.01)
+                if source.ways["dies_at"] in (what, "now"):
+                    source.ways["dies_at"] = "now"
+                    return self.connection.shutdown(socket.SHUT_RDWR)
+                body = json.dumps(dict(jsonrpc="2.0", id=1, result=getattr(source, what.split("-")[0])(what))).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Serve)
+        self.server.handle_error = lambda *_: None  # The viewer hangs up on a source it no longer needs.
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def describe(self, _):
+        return dict(characterGuid=str(self.ways["guid"]), sessionId=self.ways["session"], observationOnly=True, packets=self.ways["packets"])
+
+    def snapshot(self, _):
+        return dict(self=dict(guid=str(self.guid), characterName=self.name, raceId=self.ways["race"], classId=1, level=10, mapId=0,
+                              x=1, y=2, z=3, orientation=0, present=self.ways["present"], mapKnown=True, positionKnown=True))
+
+    def packets(self, what):
+        now = time.monotonic_ns() // 1_000_000
+        if what == "packets-start": return dict(nowMs=now, more=True, rows=[])
+        self.count += 1
+        text = f"{self.guid}:{self.count}".encode() + b" " * self.ways["size"] + b"\0"
+        return dict(nowMs=now, more=False, rows=[dict(n=self.count, atMs=now, opcode=NOTIFY, payload=base64.b64encode(text).decode())])
+
+    def order(self, **other):
+        return dict(next=dict(port=self.port, characterGuid=str(self.guid), sessionId=self.ways["session"], name=self.name) | other)
+
+
+class Run:
+    def __init__(self, first, ip="127.0.0.1"):
+        self.dir = tempfile.TemporaryDirectory()
+        self.log = Path(self.dir.name, "log")
+        self.viewer = subprocess.Popen(
+            [VIEWER, "--trace", "--observation-only", "--listen-ip", ip, "--auth-port", "0", "--world-port", "0", "--buddy-rpc-port", str(first.port),
+             "--buddy-session", first.ways["session"], "--buddy-guid", str(first.guid), "--buddy-name", first.name],
+            stdin=subprocess.PIPE, stdout=open(self.log, "ab"), stderr=subprocess.STDOUT, env=dict(os.environ, WB_VIEW_NOTES=self.dir.name + "/notes"))
+        self.got, self.reading = [], threading.Event()
+        self.reading.set()
+        self.wait("one-run password")
+        port, password = re.search(r"login \S+:(\d+),", self.text())[1], re.search("password ([0-9A-F]{16})", self.text())[1]
+        key, realms = login(ip, int(port), password)
+        host, port = realms[9:].partition(b"\0")[2].partition(b"\0")[0].decode().split(":")
+        self.sock = socket.create_connection((host, int(port)))
+        self.enc = self.dec = None
+        _, body = self.read()
+        mine = os.urandom(4)
+        self.send(0x1ED, struct.pack("<II", 12340, 0) + b"OBSERVER\0" + bytes(4) + mine + bytes(20)
+                  + sha(b"OBSERVER", bytes(4), mine, body[4:8], key) + bytes(4))
+        self.enc, self.dec = Rc4("c2b3723cc6aed9b5343c53ee2f4367ce", key), Rc4("cc98ae04e897eaca12ddc09342915357", key)
+        self.guid = None
+        threading.Thread(target=self.play, daemon=True).start()
+
+    def text(self): return self.log.read_text()
+
+    def wait(self, what, count=1):
+        end = time.monotonic() + 20  # Only so that a failed test ends.
+        while len(re.findall(what, self.text())) < count:
+            assert time.monotonic() < end, f"no {what!r} in\n{self.text()[-3000:]}"
+            time.sleep(.005)
+
+    def send(self, op, body=b""):
+        head = struct.pack(">H", len(body) + 4) + struct.pack("<I", op)
+        self.sock.sendall((self.enc(head) if self.enc else head) + body)
+
+    def read(self):
+        first = exactly(self.sock, 1)
+        if self.dec: first = self.dec(first)
+        rest = exactly(self.sock, 4 if first[0] & 0x80 else 3)
+        head = first + (self.dec(rest) if self.dec else rest)
+        size = int.from_bytes(head[:-2], "big") & 0x7FFFFF
+        return struct.unpack("<H", head[-2:])[0], exactly(self.sock, size - 2)
+
+    def play(self):
+        try:
+            while True:
+                self.reading.wait()
+                op, body = self.read()
+                self.got.append((op, body))
+                if op in (0xFD, LOGOUT): self.send(0x37)
+                if op == ENUM: self.send(0x3D, body[1:9])
+                if op == TIME: self.send(0x391, body + bytes(4))
+        except OSError: pass
+        except EOFError: pass
+
+    def order(self, line):
+        self.viewer.stdin.write((line if isinstance(line, str) else json.dumps(line)).encode() + b"\n")
+        self.viewer.stdin.flush()
+
+    def lines(self): return [l[20:] for l in self.text().splitlines()]
+
+    def close(self):
+        self.viewer.kill()
+        self.viewer.wait()
+        self.sock.close()
+
+
+def whose(got): return [body.split(b":")[0].decode() for op, body in got if op == NOTIFY]
+
+
+def refusals():
+    a = Source(1, "Anna")
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    b = Source(2, "Berta")
+    port = socket.socket()
+    port.bind(("127.0.0.1", 0))
+    cases = [("not json", "the order is not complete"), ({"other": 1}, "the order is not complete"),
+             (b.order(port=0), "the order is not complete"), (b.order(name="Be\nLeft Anna"), "the order is not complete"),
+             (b.order(port=port.getsockname()[1]), "describe: "),
+             (b.order(characterGuid="3"), "another character"), (b.order(sessionId="other"), "another session"),
+             (Source(2, "Berta", packets=False).order(), "no packets"), (Source(2, "Berta", race=0).order(), "no race or class"),
+             (Source(2, "Berta", present=False).order(), "no current map position"),
+             (Source(2, "Berta", dies_at="describe").order(), "describe: "), (Source(2, "Berta", dies_at="snapshot").order(), "snapshot: ")]
+    for i, (order, why) in enumerate(cases, 1):
+        r.order(order)
+        r.wait("Next character .* refused: ", i)
+        line = re.findall("Next character (.*) refused: (.*)", r.text())[-1]
+        assert why in line[1], (order, line)
+        n = len(r.got)
+        while not whose(r.got[n:]): time.sleep(.005)  # The old one plays on.
+    hangs = Source(2, "Berta", hangs=True)
+    r.order(hangs.order())
+    while not hangs.asked: time.sleep(.005)
+    r.order(b.order())  # The last word counts.
+    r.wait("refused: another order came")
+    r.wait("attached live to Berta in")
+    hangs.ways["hangs"] = False
+    while "2" not in whose(r.got): time.sleep(.005)
+    assert set(whose(r.got)) == {"1", "2"} and r.viewer.poll() is None
+    assert "accepted" not in r.text().split("another order came")[0] and r.text().count("Left ") == 1
+    r.close()
+
+
+def order_of_lines():
+    a, b = Source(1, "Anna"), Source(2, "Berta")
+    r = Run(a)
+    r.order(b.order())  # Nobody is on screen yet, or it is: both are right, but there is an answer.
+    r.wait("Next character Berta (refused: nobody|accepted)")
+    r.wait("attached live to Anna in")
+    r.wait("Observation verified", 2)
+    turns = 6
+    for turn in range(turns):
+        old, new = (a, b) if turn % 2 == 0 else (b, a)
+        if "Berta accepted" in r.text() and turn == 0: continue
+        n, m = len(r.lines()), len(r.got)
+        r.order(new.order())
+        r.wait(f"attached live to {new.name} in", (turn + 2) // 2 + (new is a))
+        attached = r.text().count("Observation verified")
+        r.wait("Observation verified", attached + 2)
+        part = r.lines()[n:]
+        at = lambda text, start=0: next(i for i in range(start, len(part)) if text in part[i])
+        steps = [at(f"Next character {new.name} accepted"), at(f"Left {old.name}")]
+        for text in ("SMSG_LOGOUT_COMPLETE", "SMSG_CHAR_ENUM", "CMSG_PLAYER_LOGIN", f"Viewer attached live to {new.name} in ", "CMSG_TIME_SYNC_RESP"):
+            steps.append(at(text, steps[-1]))
+        assert steps == sorted(steps), part
+        # Not verified again before the new one is on screen, no second login, and nothing of the old one after it left.
+        assert not any("Observation verified" in l for l in part[steps[0]:steps[5]]) and not any("AUTH" in l for l in part)
+        got = r.got[m:]
+        cut = next(i for i, (op, _) in enumerate(got) if op == LOGOUT)
+        assert set(whose(got[:cut])) <= {str(old.guid)} and set(whose(got[cut:])) == {str(new.guid)}, (whose(got), cut)
+        assert struct.unpack_from("<Q", next(body for op, body in got if op == ENUM), 1)[0] == new.guid
+    r.close()
+
+
+def deaths():
+    # Where the new source dies: asked for the list, for the character, for its picture.
+    for where, dies in (("the list", "describe"), ("the picture", "packets-start"), ("the rest of the picture", "packets")):
+        a, b = Source(1, "Anna"), Source(2, "Berta")
+        r = Run(a)
+        r.wait("attached live to Anna in")
+        r.wait("Observation verified")
+        if dies == "describe":
+            real = b.snapshot
+            def once(what, b=b, real=real):
+                b.ways["dies_at"] = "describe"  # After it was accepted.
+                return real(what)
+            b.snapshot = once
+        else: b.ways["dies_at"] = dies
+        r.order(b.order())
+        assert r.viewer.wait(20) == 1, where
+        text = r.text()
+        assert re.search(r"Next character Berta accepted\n(.*\n)*.*Left Anna\n(.*\n)*.*Next character Berta lost: live buddy feed stopped: .*\n.*live buddy feed stopped", text), (where, text[-2000:])
+        assert "attached live to Berta" not in text
+        r.close()
+
+
+def old_dies():
+    # The old source ends while the new one is still answering: no reason to lose the client.
+    a, b = Source(1, "Anna"), Source(2, "Berta", hangs=True)
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    r.order(b.order())
+    while not b.asked: time.sleep(.005)
+    a.ways["dies_at"] = "now"
+    time.sleep(1)
+    assert r.viewer.poll() is None
+    b.ways["hangs"] = False
+    r.wait("attached live to Berta in")
+    r.close()
+    # And if the new one is refused then, it is the end.
+    a, b = Source(1, "Anna"), Source(2, "Berta", hangs=True, packets=False)
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    r.order(b.order())
+    while not b.asked: time.sleep(.005)
+    a.ways["dies_at"] = "now"
+    time.sleep(1)
+    b.ways["hangs"] = False
+    assert r.viewer.wait(20) == 1 and "refused: the source has no packets" in r.text()
+    r.close()
+
+
+def slow_client():
+    # It does not read. The old one has left only when all that was sent has gone out.
+    a, b = Source(1, "Anna", size=4 << 20), Source(2, "Berta")
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    while not whose(r.got): time.sleep(.005)
+    r.reading.clear()
+    time.sleep(2)
+    r.order(b.order())
+    r.wait("Berta accepted")
+    time.sleep(1)
+    assert "Left Anna" not in r.text()
+    r.reading.set()
+    r.wait("Left Anna")
+    r.wait("attached live to Berta in")
+    r.close()
+
+
+for test in (refusals, order_of_lines, deaths, old_dies, slow_client):
+    test()
+    print(test.__name__, "good", flush=True)

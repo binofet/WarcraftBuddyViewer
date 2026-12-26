@@ -45,11 +45,16 @@ class Viewer {
   void ask_packets(bool start);
   void on_packets();
 
-  // The next character, in the same client: a line {"next": {"port", "characterGuid", "sessionId"}} on standard input.
+  // The next character, in the same client. A line on standard input asks for it:
+  // {"next": {"port": N, "characterGuid": "...", "sessionId": "...", "name": "...", "gender": "male"}}
+  // The old one plays on until the new source has shown whom it was asked for. Then the client is logged out to its
+  // character list, and all goes on as at the start.
   void read_orders();
+  void take_order(const std::string& line);
   void on_next_step();
   void refuse_next(const std::string& why);
-  void switch_over(const Frame& frame);
+  void accept_next();
+  void leave();
 
   // The client.
   bool listen_here();
@@ -65,7 +70,7 @@ class Viewer {
   void trace_out(uint16_t op);
 
   // The picture.
-  void enter(const Frame& frame, bool login = true);
+  void enter(const Frame& frame);
   void attach();
   void beside(const Frame& frame);
   void relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t late_us);
@@ -97,12 +102,14 @@ class Viewer {
   struct Next {
     int port = 0, step = 0;
     uint64_t guid = 0;
-    std::string session, how;
+    uint8_t gender = 0;
+    std::string session, name;
   };
   std::optional<Next> next_;
   bool orders_ = true;
   std::string order_;
-  std::set<uint64_t> there_;  // What the client has been shown and not told to forget.
+  bool switching_ = false;  // From the yes to an order until the new character is on screen.
+  int switches_ = 0;
   int sample_step_ = 0;
   For sample_for_ = For::Start;
   std::deque<For> sample_next_;
@@ -111,7 +118,7 @@ class Viewer {
   int64_t sample_began_ns_ = 0, next_sample_us_ = 0;
   Frame frame_;  // The last sample.
 
-  enum class Stage { Auth, Select, Entering, Moving, Picture, Live };
+  enum class Stage { Auth, Select, Entering, Picture, Live, Leaving };
   Stage stage_ = Stage::Auth;
   uint32_t auth_seed_ = 0;
   std::optional<Rc4> to_client_, from_client_;
@@ -120,7 +127,7 @@ class Viewer {
   int64_t stuck_since_us_ = 0;
 
   std::optional<Gait> gait_;
-  bool created_ = false, own_steps_ = false, moved_ = false;
+  bool created_ = false, own_steps_ = false;
   int64_t began_us_ = 0;
   int64_t clock_us_ = INT64_MAX;  // From the source's clock to ours, by its quickest answer.
   struct Row {

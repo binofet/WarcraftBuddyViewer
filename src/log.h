@@ -11,6 +11,7 @@ void log_line(const char* format, ...) WB_PRINTF;    // Standard error, with dat
 void note(const char* format, ...) WB_PRINTF;        // The notes file, with date, time and who is watched.
 // WB_VIEW_NOTES names the file; without it ~/.local/state/wb-view/notes.log.
 void open_notes(const std::string& watched);
+void notes_about(const std::string& watched);  // From now on.
 
 int64_t mono_us();  // This machine's monotonic clock.
 int64_t wall_ns();
