@@ -144,7 +144,7 @@ Bytes addon_reply(ByteView body) {
 
 }  // namespace
 
-Viewer::Viewer(const Options& options) : opt_(options), sampling_(options.rpc_port), feeding_(options.rpc_port) {
+Viewer::Viewer(const Options& options) : opt_(options), sampling_(options.rpc_port), feeding_(options.rpc_port), asking_(0) {
   signal(SIGPIPE, SIG_IGN);
 }
 
@@ -208,6 +208,8 @@ int Viewer::run() {
            client_at = watch(client_fd_, POLLIN | (out_.empty() ? 0 : POLLOUT));
     watch(sampling_.fd(), sampling_.events());
     watch(feeding_.fd(), feeding_.events());
+    watch(asking_.fd(), asking_.events());
+    size_t orders_at = watch(orders_ ? STDIN_FILENO : -1, POLLIN);
     size_t logins_from = fds.size(), logins_before = logins_.size();
     for (auto& c : logins_) watch(c->fd, POLLIN | (c->out.empty() ? 0 : POLLOUT));
 
@@ -225,9 +227,11 @@ int Viewer::run() {
     }
     if (sampling_.busy() && sampling_.fd() < 0) limit = &(wait = {});  // It failed at once.
     if (feeding_.busy() && feeding_.fd() < 0) limit = &(wait = {});
+    if (asking_.busy() && asking_.fd() < 0) limit = &(wait = {});
     ppoll(fds.data(), fds.size(), limit, nullptr);
     auto ready = [&](size_t i) { return i != SIZE_MAX && fds[i].revents; };
 
+    if (ready(orders_at)) read_orders();
     if (ready(login_at)) accept_login();
     for (size_t i = 0; i < logins_before; ++i) {
       if (!ready(logins_from + i)) continue;
@@ -251,6 +255,8 @@ int Viewer::run() {
     if (sampling_.busy() && sampling_.step()) on_sample_step();
     if (over_) break;
     if (feeding_.busy() && feeding_.step()) on_packets();
+    if (over_) break;
+    if (asking_.busy() && asking_.step()) on_next_step();
     if (over_) break;
 
     now = mono_us();
@@ -372,6 +378,105 @@ void Viewer::on_packets() {
   }
   // Half the delay for the next answer to be asked for, half for it to come.
   next_ask_us_ = now + kDelayUs / 2;
+}
+
+// ---- The next character ----
+
+void Viewer::read_orders() {
+  char part[1 << 12];
+  ssize_t n = read(STDIN_FILENO, part, sizeof part);
+  if (n < 0 && (errno == EINTR || errno == EAGAIN)) return;
+  if (n <= 0) {
+    orders_ = false;
+    return;
+  }
+  order_.append(part, static_cast<size_t>(n));
+  for (size_t end; (end = order_.find('\n')) != std::string::npos; order_.erase(0, end + 1)) {
+    auto order = Json::parse(order_.substr(0, end));
+    if (!order || !(*order)["next"]) {
+      note("an order nobody understands: %s", order_.substr(0, end).c_str());
+      continue;
+    }
+    const Json& to = (*order)["next"];
+    Next next;
+    next.port = static_cast<int>(to["port"].u32());
+    next.guid = to["characterGuid"].u64();
+    next.session = to["sessionId"].text;
+    next.how = to["how"].text;
+    next.step = 1;
+    if (stage_ != Stage::Live) {
+      refuse_next("nobody is on screen yet");
+      continue;
+    }
+    note("step: asked for the next character, %llu", static_cast<unsigned long long>(next.guid));
+    next_ = next;
+    asking_.move_to(next.port);
+    asking_.ask("session.describe", "{}");
+  }
+}
+
+void Viewer::refuse_next(const std::string& why) {
+  note("the next character does not come: %s", why.c_str());
+  next_.reset();
+}
+
+// The old source plays on until the new one has shown whom it was asked for.
+void Viewer::on_next_step() {
+  std::string why;
+  auto reply = asking_.take(why);
+  if (!next_) return;
+  if (!reply) return refuse_next(why);
+  if (next_->step == 1) {
+    if ((*reply)["characterGuid"].u64() != next_->guid || (*reply)["sessionId"].text != next_->session ||
+        !(*reply)["observationOnly"].truth() || !(*reply)["packets"].truth())
+      return refuse_next("another character, another session, or no packets");
+    next_->step = 2;
+    return asking_.ask("buddy-world.snapshot", "{}");
+  }
+  auto frame = read_frame(*reply, next_->guid, opt_.gender, why);
+  if (!frame) return refuse_next(why);
+  if (!frame->self.known()) return refuse_next("it has no race or class yet");
+  switch_over(*frame);
+}
+
+void Viewer::switch_over(const Frame& frame) {
+  Next next = *next_;
+  next_.reset();
+  uint64_t before = std::exchange(opt_.guid, next.guid);
+  opt_.session = next.session;
+  sampling_.move_to(next.port);
+  feeding_.move_to(next.port);
+  sample_step_ = 0;
+  sample_next_.clear();
+  sample_again_.reset();
+  rows_.clear();
+  number_ = 0;
+  clock_us_ = INT64_MAX;
+  last_due_us_ = INT64_MIN;
+  next_ask_us_ = INT64_MAX;
+  created_ = own_steps_ = false;
+  gait_.reset();
+  open_.clear();
+  spells_.reset();
+  states_.clear();
+  states_seen_.reset();
+  lost_.clear();
+  std::set<uint64_t> gone = std::exchange(there_, {});
+  note("step: switching, %s, %zu objects were there", next.how.empty() ? "logout" : next.how.c_str(), gone.size());
+  if (next.how == "stay" || next.how == "keep") {
+    for (uint64_t guid : gone)
+      if (next.how == "stay" || guid != before) send(op::SMSG_DESTROY_OBJECT, Writer().u64(guid).u8(0));
+    enter(frame, false);
+  } else if (next.how == "world") {
+    frame_ = frame;
+    send(op::SMSG_TRANSFER_PENDING, Writer().u32(frame.pose.map));
+    send(op::SMSG_NEW_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
+    stage_ = Stage::Moving;
+  } else {
+    group_.reset();
+    stage_ = Stage::Select;
+    send(op::SMSG_LOGOUT_COMPLETE, {});
+  }
 }
 
 // ---- The client ----
@@ -528,6 +633,12 @@ void Viewer::on_client(uint32_t op, ByteView body) {
       note("step: character chosen");
       sample(For::Enter);
       break;
+    case op::MSG_MOVE_WORLDPORT_ACK:
+      if (stage_ != Stage::Moving) break;
+      note("step: the client is in the new world");
+      enter(Frame(frame_), false);
+      break;
+    case op::CMSG_TIME_SYNC_RESP: note("step: the client keeps time"); break;
     case op::CMSG_PING:
       if (body.size() == 8) send(op::SMSG_PONG, body.first(4));
       break;
@@ -543,10 +654,11 @@ void Viewer::on_client(uint32_t op, ByteView body) {
 
 // ---- The picture ----
 
-void Viewer::enter(const Frame& frame) {
+void Viewer::enter(const Frame& frame, bool login) {
   frame_ = frame;
+  moved_ = !login;
   learn(frame);
-  send(op::SMSG_LOGIN_VERIFY_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
+  if (login) send(op::SMSG_LOGIN_VERIFY_WORLD, Writer().u32(frame.pose.map).f32(frame.pose.x).f32(frame.pose.y).f32(frame.pose.z).f32(frame.pose.o));
   // The server sends both before the character itself.
   if (frame.spells) send(op::SMSG_INITIAL_SPELLS, initial_spells(*frame.spells));
   spells_ = frame.spells;
@@ -560,6 +672,12 @@ void Viewer::enter(const Frame& frame) {
 void Viewer::attach() {
   if (!created_) note("the starting picture has no watched character");
   send(op::SMSG_TIME_SYNC_REQ, Writer().u32(0));
+  if (moved_) {
+    // Without a login the client takes spellbook, bars and name only for a character that is already there.
+    if (frame_.spells) send(op::SMSG_INITIAL_SPELLS, initial_spells(*frame_.spells));
+    if (frame_.buttons) send(op::SMSG_ACTION_BUTTONS, action_buttons(*frame_.buttons));
+    send(op::SMSG_NAME_QUERY_RESPONSE, name_reply(frame_.self));
+  }
   if (frame_.group) send_group(*frame_.group);
   // The starting picture has the field, but not the message to a player who already sits.
   constexpr uint8_t kLastStandState = 9;  // UnitStandStateType: submerged.
@@ -599,6 +717,14 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
     send(op, body);
     if (Key key = told(op, body); key.second) answers_[key] = Bytes(body.begin(), body.end());
   }
+  if (op == op::SMSG_DESTROY_OBJECT) there_.erase(Reader(body).u64());
+  if (op == op::SMSG_UPDATE_OBJECT || op == op::SMSG_COMPRESSED_UPDATE_OBJECT)
+    if (auto blocks = read_objects(body, op == op::SMSG_COMPRESSED_UPDATE_OBJECT))
+      for (const ObjectBlock& b : *blocks) {
+        if (b.creates()) there_.insert(b.guid);
+        if (b.kind == 4)
+          for (uint64_t guid : b.list) there_.erase(guid);
+      }
   Reader r{body};
   switch (op) {
     case op::SMSG_INIT_WORLD_STATES:

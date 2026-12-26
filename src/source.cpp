@@ -103,3 +103,13 @@ std::optional<Json> Rpc::take(std::string& why) {
     if (name == "result" && value) return std::move(value);
   return failed(method_ + ": invalid RPC result");
 }
+
+void Rpc::move_to(int port) {
+  close();
+  port_ = port;
+  method_.clear();
+  out_.clear();
+  in_.clear();
+  failure_.clear();
+  ended_ = false;
+}

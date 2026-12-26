@@ -12,6 +12,7 @@ class Rpc {
   Rpc(const Rpc&) = delete;
   Rpc& operator=(const Rpc&) = delete;
 
+  void move_to(int port);  // Another source. What was asked of the old one is forgotten.
   void ask(const std::string& method, const std::string& params);
   bool busy() const { return fd_ >= 0 || !failure_.empty(); }
   int fd() const { return fd_; }

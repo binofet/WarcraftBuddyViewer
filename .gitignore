@@ -5,3 +5,4 @@
 *.spc
 __pycache__/
 /out/
+/*.local.py
