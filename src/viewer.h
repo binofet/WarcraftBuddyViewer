@@ -56,7 +56,9 @@ class Viewer {
   void accept_next();
   void leave();
   void arrive();
-  void hear(ByteView body);  // In the new world, without a login.
+  void hear(ByteView body);
+  void calm(uint64_t guid);
+  void fight_on();  // In the new world, without a login.
 
   // The client.
   bool listen_here();
@@ -112,6 +114,7 @@ class Viewer {
   std::optional<Next> next_;
   bool orders_ = true;
   std::string order_;
+  bool calm_ = false;       // It is shown out of combat until the client has set its frames up.
   bool moved_ = false;      // The one on screen came without a login.
   bool switching_ = false;  // From the yes to an order until the new character is on screen.
   int switches_ = 0;

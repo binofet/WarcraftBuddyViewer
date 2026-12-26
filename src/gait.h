@@ -28,6 +28,10 @@ class Gait {
   uint64_t returns_control(uint16_t op, ByteView body) const;
 
   bool present() const { return present_; }
+  // The unit flags the server last gave the character.
+  uint32_t unit_flags() const { return unit_flags_; }
+  // Whether the last packet had them.
+  bool told_flags() const { return told_flags_; }
 
  private:
   void objects(uint16_t op, ByteView body, bool& created);
@@ -36,6 +40,8 @@ class Gait {
   Packet place(const Pose& pose, uint32_t time);
 
   uint64_t self_;
+  uint32_t unit_flags_ = 0;
+  bool told_flags_ = false;
   uint32_t map_;
   bool present_ = false, control_ = true, rooted_ = false, knocked_ = false;
   bool spline_ = false;

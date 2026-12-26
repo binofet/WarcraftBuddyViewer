@@ -193,15 +193,19 @@ Bytes member_stats(const Member& m) {
   return w.data();
 }
 
-Bytes stand_values(uint64_t guid, uint32_t bytes1) {
-  constexpr uint32_t kField = 0x4a;  // UNIT_FIELD_BYTES_1
+Bytes one_value(uint64_t guid, uint32_t field, uint32_t value) {
   Writer w;
   w.u32(1).u8(0);
   put_guid(w.data(), guid);
-  w.u8(kField / 32 + 1);
-  for (uint32_t i = 0; i <= kField / 32; ++i) w.u32(i == kField / 32 ? 1u << kField % 32 : 0);
-  w.u32(bytes1);
+  w.u8(static_cast<uint8_t>(field / 32 + 1));
+  for (uint32_t i = 0; i <= field / 32; ++i) w.u32(i == field / 32 ? 1u << field % 32 : 0);
+  w.u32(value);
   return w.data();
+}
+
+Bytes stand_values(uint64_t guid, uint32_t bytes1) {
+  constexpr uint32_t kField = 0x4a;  // UNIT_FIELD_BYTES_1
+  return one_value(guid, kField, bytes1);
 }
 
 Bytes walk(uint64_t guid, const Pose& from, const Pose& to, uint32_t number) {

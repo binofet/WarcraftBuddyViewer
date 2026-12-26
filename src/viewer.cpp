@@ -477,12 +477,15 @@ void Viewer::leave() {
   log_line("Left %s", opt_.name.c_str());
   note("step: left %s; switch %d, %zu answers and %zu people kept, %zu questions open", opt_.name.c_str(), ++switches_,
        answers_.size(), people_.size(), open_.size());
+  const uint64_t old = opt_.guid;
   opt_.name = next_->name;
   opt_.guid = next_->guid;
   opt_.session = next_->session;
   opt_.gender = next_->gender;
   opt_.rpc_port = next_->port;
   moved_ = next_->transfer;
+  if (moved_ && gait_) calm(old);
+  calm_ = moved_;
   Pose to = next_->pose;
   next_.reset();
   notes_about(opt_.name + " " + std::to_string(opt_.guid));
@@ -671,6 +674,7 @@ void Viewer::on_client(uint32_t op, ByteView body) {
     case op::CMSG_TIME_SYNC_RESP: note("step: the client keeps time"); break;
     case op::CMSG_PING:
       if (body.size() == 8) send(op::SMSG_PONG, body.first(4));
+      if (stage_ == Stage::Live) fight_on();  // Without the add-on nobody says when. By now it is ready.
       break;
     case op::CMSG_REALM_SPLIT:
       if (body.size() == 4) send(op::SMSG_REALM_SPLIT, Writer().bytes(body).u32(0).cstr("01/01/01"));
@@ -787,6 +791,21 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
     off.push_back(0);
     send(op::SMSG_CLIENT_CONTROL_UPDATE, off);
   }
+  if (calm_ && gait_->told_flags()) calm(opt_.guid);
+}
+
+// In combat the client lets no script show, hide or move its bars and raid groups. So the last one's would stay and the
+// new one's would not come. Nobody is in combat while one takes the other's place.
+void Viewer::calm(uint64_t guid) {
+  if (uint32_t flags = gait_->unit_flags(); flags & kInCombat)
+    send(op::SMSG_UPDATE_OBJECT, one_value(guid, kUnitFlags, flags & ~kInCombat));
+}
+
+void Viewer::fight_on() {
+  if (!calm_) return;
+  calm_ = false;
+  if (uint32_t flags = gait_->unit_flags(); flags & kInCombat)
+    send(op::SMSG_UPDATE_OBJECT, one_value(opt_.guid, kUnitFlags, flags));
 }
 
 // An add-on whispers what the client shows. A person never can: nobody types here.
@@ -800,6 +819,7 @@ void Viewer::hear(ByteView body) {
     text = text.substr(at + kShows.size());
     text.erase(text.find_last_not_of(' ') + 1);
     log_line("Client shows %s", text.c_str());
+    if (stage_ == Stage::Live) fight_on();
   }
 }
 

@@ -59,6 +59,7 @@ Bytes name_reply(const Person& p);
 Bytes group_list(const Group& g, uint32_t counter);
 Bytes member_stats(const Member& m);
 bool same_list(const Group& a, const Group& b);  // As far as the group list tells.
+Bytes one_value(uint64_t guid, uint32_t field, uint32_t value);  // An update of one field of an object.
 Bytes stand_values(uint64_t guid, uint32_t bytes1);
 // The server walking a unit straight from one place to another in the time between two samples.
 Bytes walk(uint64_t guid, const Pose& from, const Pose& to, uint32_t number);

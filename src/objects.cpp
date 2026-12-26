@@ -141,9 +141,11 @@ std::optional<std::vector<ObjectBlock>> read_objects(ByteView body, bool compres
       if (b.kind != 0) read_block_movement(r, b);
       if (b.kind != 1) {
         Reader masks{r.take(size_t{r.u8()} * 4)};
-        size_t words = 0;
-        while (masks.remaining()) words += static_cast<size_t>(std::popcount(masks.u32()));
-        r.skip(words * 4);
+        for (uint32_t field = 0; masks.remaining(); field += 32)
+          for (uint32_t mask = masks.u32(); mask; mask &= mask - 1) {
+            uint32_t value = r.u32();
+            if (field + static_cast<uint32_t>(std::countr_zero(mask)) == kUnitFlags) b.unit_flags = value;
+          }
       }
     }
     if (!r.ok()) return {};

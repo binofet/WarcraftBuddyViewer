@@ -131,6 +131,7 @@ uint64_t Gait::returns_control(uint16_t op, ByteView body) const {
 
 bool Gait::server(uint16_t op, ByteView body, int64_t now_us) {
   bool created = false;
+  told_flags_ = false;
   switch (op) {
     case op::SMSG_UPDATE_OBJECT:
     case op::SMSG_COMPRESSED_UPDATE_OBJECT: objects(op, body, created); break;
@@ -171,6 +172,10 @@ void Gait::objects(uint16_t op, ByteView body, bool& created) {
       }
     if (b.guid != self_ || b.kind == 0) continue;
     lift();
+    if (b.unit_flags) {
+      unit_flags_ = *b.unit_flags;
+      told_flags_ = true;
+    }
     if (b.creates()) present_ = created = b.type == 4 && (b.update_flags & 0x21) == 0x21;
     if (b.living) {
       rooted_ = b.living->flags & moving::kRoot;
