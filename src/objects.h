@@ -40,6 +40,7 @@ std::pair<uint64_t, size_t> mover_of(ByteView body);
 
 inline constexpr uint32_t kUnitFlags = 0x3b;  // UNIT_FIELD_FLAGS
 inline constexpr uint32_t kInCombat = 0x80000;
+inline constexpr uint32_t kOnTaxi = 0x100000;
 
 struct ObjectBlock {
   uint8_t kind = 0;  // 0 values, 1 movement, 2 and 3 create, 4 and 5 lists of what goes and comes.

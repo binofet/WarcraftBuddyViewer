@@ -77,6 +77,7 @@ class Viewer {
   void enter(const Frame& frame);
   void attach();
   void beside(const Frame& frame);
+  void land();
   void relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t late_us);
   void play();
   void learn(const Frame& frame);
@@ -136,7 +137,7 @@ class Viewer {
   int64_t stuck_since_us_ = 0;
 
   std::optional<Gait> gait_;
-  bool created_ = false, own_steps_ = false;
+  bool created_ = false, own_steps_ = false, gliding_ = false;
   int64_t began_us_ = 0;
   int64_t clock_us_ = INT64_MAX;  // From the source's clock to ours, by its quickest answer.
   struct Row {

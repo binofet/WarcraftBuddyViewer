@@ -208,6 +208,17 @@ Bytes stand_values(uint64_t guid, uint32_t bytes1) {
   return one_value(guid, kField, bytes1);
 }
 
+Bytes glide(uint64_t guid, const Pose& before, const Pose& now, uint32_t number) {
+  constexpr uint32_t kFlying = 0x2000;
+  constexpr float kAhead = 2;
+  Writer w;
+  put_guid(w.data(), guid);
+  w.u8(0).f32(now.x).f32(now.y).f32(now.z).u32(number).u8(0).u32(kFlying);
+  w.u32(static_cast<uint32_t>(kAhead * kSampleUs / 1000)).u32(1);
+  w.f32(now.x + (now.x - before.x) * kAhead).f32(now.y + (now.y - before.y) * kAhead).f32(now.z + (now.z - before.z) * kAhead);
+  return w.data();
+}
+
 Bytes walk(uint64_t guid, const Pose& from, const Pose& to, uint32_t number) {
   constexpr double kTurn = 2 * 3.14159265358979323846;
   double angle = std::fmod(double{to.o}, kTurn);

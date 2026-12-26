@@ -63,3 +63,6 @@ Bytes one_value(uint64_t guid, uint32_t field, uint32_t value);  // An update of
 Bytes stand_values(uint64_t guid, uint32_t bytes1);
 // The server walking a unit straight from one place to another in the time between two samples.
 Bytes walk(uint64_t guid, const Pose& from, const Pose& to, uint32_t number);
+// On from here as it has flown since the sample before, for twice the time between two samples. The next one takes its
+// place before it ends, so the mount never stops in the air, not even when one sample is missing.
+Bytes glide(uint64_t guid, const Pose& before, const Pose& now, uint32_t number);

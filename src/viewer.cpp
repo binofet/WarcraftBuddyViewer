@@ -493,7 +493,7 @@ void Viewer::leave() {
   number_ = 0;
   clock_us_ = INT64_MAX;
   last_due_us_ = INT64_MIN;
-  created_ = own_steps_ = false;
+  created_ = own_steps_ = gliding_ = false;
   gait_.reset();
   spells_.reset();
   states_.clear();
@@ -734,6 +734,7 @@ void Viewer::attach() {
 void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t late_us) {
   if (own) {
     ++seen_.own;
+    if (gliding_) land();
     own_steps_ = true;
     if (auto p = gait_->own(op, body, at_us, late_us)) {
       if (p->op == op::MSG_MOVE_TELEPORT_ACK) send_then_take_control(p->op, p->body, opt_.guid);
@@ -862,6 +863,12 @@ void Viewer::play() {
 }
 
 // What no packet after login repeats. The sample also proves to the recorder that the source is alive.
+// A glide goes on beyond the last sample. This ends it where the character is.
+void Viewer::land() {
+  gliding_ = false;
+  send(op::SMSG_MONSTER_MOVE, walk(opt_.guid, frame_.pose, frame_.pose, walk_number_++));
+}
+
 void Viewer::beside(const Frame& next) {
   if (next.pose.map != frame_.pose.map)
     return finish("live buddy feed stopped: the watched character changed maps");
@@ -869,6 +876,8 @@ void Viewer::beside(const Frame& next) {
   frame_ = next;
   learn(next);
   for (auto& [key, question] : std::map(open_)) answer(question.first, question.second);
+  bool on_taxi = gait_->unit_flags() & kOnTaxi;
+  if (gliding_ && !own_steps_ && (!on_taxi || next.pose == before.pose)) land();
   if (!(next.pose == before.pose) && !own_steps_) {
     // Until its own steps come: it stands on a ship or sits on a taxi, or its client does not tell them.
     constexpr double kFlight = 16;  // Yards. agent-wow: a taxi makes 32 a second, and one sample may be missing.
@@ -877,7 +886,11 @@ void Viewer::beside(const Frame& next) {
     if (way > kFlight)
       send(op::MSG_MOVE_TELEPORT_ACK,
            teleport(opt_.guid, next.pose, walk_order_++, static_cast<uint32_t>((mono_us() - began_us_) / 1000)));
-    else send(op::SMSG_MONSTER_MOVE, walk(opt_.guid, before.pose, next.pose, walk_number_++));
+    else if (on_taxi) {
+      // A source that does not tell the rest of a flight it was joined in.
+      send(op::SMSG_MONSTER_MOVE, glide(opt_.guid, before.pose, next.pose, walk_number_++));
+      gliding_ = true;
+    } else send(op::SMSG_MONSTER_MOVE, walk(opt_.guid, before.pose, next.pose, walk_number_++));
   }
   if (!next.spells) {
     frame_.spells = before.spells;

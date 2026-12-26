@@ -325,6 +325,44 @@ def flights():
         r.close()
 
 
+def taxi():
+    """Joined in the air, and the source does not tell the path: each sample carries on the last, and the landing ends it."""
+    class Flyer(Source):
+        x = 0
+        def snapshot(self, what):
+            if self.ways["flies"]: self.x += 8
+            seen = super().snapshot(what)
+            seen["self"] |= dict(x=self.x, z=60)
+            return seen
+
+        def packets(self, what):
+            now = time.monotonic_ns() // 1_000_000
+            if what != "packets-start" or self.count: return dict(nowMs=now, more=what == "packets-start", rows=[])
+            # Its unit flags, the field 0x3b: on a taxi.
+            update = struct.pack("<I", 1) + bytes([0, 1, 1, 2]) + struct.pack("<3I", 0, 1 << 0x1B, 0x100000)
+            self.count = 1
+            return dict(nowMs=now, more=True, rows=[dict(n=1, atMs=0, opcode=0xA9, payload=base64.b64encode(update).decode())])
+
+    a = Flyer(1, "Anna", flies=True)
+    r = Run(a)
+    moves = lambda kind: [struct.unpack_from("<3f", b, 3) + struct.unpack("<III3f", b[-24:]) for op, b in list(r.got) if op == 0xDD and b[19] == kind]
+    end = time.monotonic() + 20  # Only so that a failed test ends.
+    while len(moves(0)) < 6:
+        assert time.monotonic() < end, [hex(o) for o, _ in r.got]
+        time.sleep(.005)
+    for one, then in zip(moves(0), moves(0)[1:]):
+        # Each begins where the last one has it by then, and leads twice as far on.
+        assert one[3:6] == (0x2000, 500, 1) and one[6] - one[0] == 16 and then[0] - one[0] == 8, (one, then)
+    a.ways["flies"] = False
+    while not moves(4):
+        assert time.monotonic() < end
+        time.sleep(.005)
+    n = len(r.got)
+    time.sleep(1)
+    assert moves(4)[-1][6] == a.x and not [o for o, _ in r.got[n:] if o in (0xDD, 0xC7)], (moves(4), a.x)
+    r.close()
+
+
 def slow_client():
     # It does not read. The old one has left only when all that was sent has gone out.
     a, b = Source(1, "Anna", size=4 << 20), Source(2, "Berta")
@@ -343,6 +381,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client, flights):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client, flights, taxi):
     test()
     print(test.__name__, "good", flush=True)
