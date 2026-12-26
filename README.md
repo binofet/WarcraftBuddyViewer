@@ -25,6 +25,21 @@ or the client goes, and with 2 when it is called wrongly.
 Standard output and error hold only lines the recorder knows. Everything else is in the notes: `$WB_VIEW_NOTES`, or
 `~/.local/state/wb-view/notes.log`.
 
+## Another character in the same client
+
+A line on standard input asks for it. `name` and `gender` may be left out; then those of the call stand.
+
+    {"next": {"port": N, "characterGuid": "...", "sessionId": "...", "name": "...", "gender": "male"}}
+
+Every order gets one answer on standard error, `Next character NAME accepted` or `Next character NAME refused: REASON`.
+The old one plays on until the new source has shown whom it was asked for, and after a refusal. If the old source ends
+meanwhile, the client is kept until the answer is there. A second order takes the place of one not answered yet.
+
+After a yes comes `Left NAME`: the client has everything of the old one's, and nothing more follows. It is then logged
+out to its character list. Somebody has to choose the character there, as at the start, and the lines are those of the
+start without the login. If the new source goes before its character is on screen, the line is
+`Next character NAME lost: REASON`, and the program ends with 1.
+
 ## Tables of your own
 
 The client asks about items and creatures that no packet has explained. The answers are not part of this repository.
@@ -37,6 +52,7 @@ and maps.
 ## Tests
 
 - `build/view_test`: the parts by themselves, with made-up data.
+- `tests/switch_test.py`: another character in the same client, with a made-up client and made-up sources.
 - `tests/compare.py`: one recording through two viewer programs, every packet their clients get beside each other.
 - `tests/take.sh`: one off-air take with the real client.
 
