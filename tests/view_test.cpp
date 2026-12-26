@@ -104,6 +104,31 @@ static void walking() {
   CHECK(!g.present());
 }
 
+// The rest of a flight, as the server words it: where it is, the time left, the points ahead.
+static Bytes flight(uint32_t points, uint32_t flags = 0x42000) {
+  Writer w;
+  put_guid(w.data(), kMe);
+  w.u8(0).f32(10).f32(0).f32(60).u32(7).u8(0).u32(flags).u32(250).u32(points);
+  for (uint32_t i = 0; i < points; ++i) w.f32(100.f * static_cast<float>(i + 1)).f32(0).f32(60);
+  return w.data();
+}
+
+static void landing() {
+  // No packet tells of the landing: the character walks on when the time of the path is up, and not before.
+  auto walks_on = [](const Bytes& path) {
+    Gait g(kMe, 1);
+    g.server(op::SMSG_UPDATE_OBJECT, me_there(), 0);
+    g.server(op::SMSG_MONSTER_MOVE, path, 1'000'000);
+    CHECK(!g.own(op::MSG_MOVE_START_FORWARD, step(1, 0, 10), 1'100'000, 0));
+    return g.own(op::MSG_MOVE_START_FORWARD, step(1, 0, 10), 1'250'000, 0).has_value();
+  };
+  CHECK(walks_on(flight(3)) && walks_on(flight(1, 0x2000)));
+  CHECK(!walks_on(flight(3, 0xC2000)));  // A circle.
+  Bytes cut = flight(3);
+  cut.pop_back();
+  CHECK(!walks_on(cut));
+}
+
 static void letters() {
   auto j = Json::parse(R"({"a":[1,-2.5,"x\u00e9\n"],"g":"18410715276690588001","t":true,"n":null,"e":{}})");
   CHECK(j && (*j)["a"][size_t{0}].u32() == 1 && (*j)["a"][1].f32() == -2.5f && (*j)["a"][2].text == "x\xc3\xa9\n");
@@ -171,6 +196,7 @@ static void tables() {
 int main() {
   tables();
   walking();
+  landing();
   letters();
   people();
   login();

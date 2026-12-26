@@ -78,21 +78,33 @@ Control control_of(ByteView body) {
   return {who, body[size] == 1};
 }
 
-// How long the server walks the character, if the packet is one of the two plain kinds: a stop, or a straight line.
+// How long the server moves the character along, if the packet fits the layout to its last byte. A flight that arrives
+// ends without another packet, so this is the only word on its end.
 std::optional<int64_t> spline_us(ByteView body) {
+  constexpr uint32_t kParabolic = 0x800, kCurve = 0x42000, kNoEnd = 0x80000 | 0x400000, kAnimation = 0x200000;
   Reader r{body};
   if (r.u8() > 1) return {};
   Pose from{0, r.f32(), r.f32(), r.f32(), 0};
   r.skip(4);
   uint8_t kind = r.u8();
-  if (!from.finite()) return {};
-  if (kind == 1) return r.done() ? std::optional<int64_t>(0) : std::nullopt;
-  if (kind != 0 && kind != 4) return {};
-  if (kind == 4) r.skip(4);
-  if (r.u32() != 0) return {};
+  if (!r.ok() || !from.finite()) return {};
+  switch (kind) {
+    case 0: break;
+    case 1: return r.done() ? std::optional<int64_t>(0) : std::nullopt;
+    case 2: r.skip(12); break;  // Facing a spot, a target, an angle.
+    case 3: r.skip(8); break;
+    case 4: r.skip(4); break;
+    default: return {};
+  }
+  uint32_t flags = r.u32();
+  if (flags & kNoEnd) return {};  // A circle, or frozen.
+  if (flags & kAnimation) r.skip(5);
   uint32_t duration = r.u32();
-  if (r.u32() != 1) return {};
-  r.skip(12);
+  if (flags & kParabolic) r.skip(8);
+  uint32_t points = r.u32();
+  if (!r.ok() || !points || points > r.remaining()) return {};
+  // A curve has every point in full; else the end is, and the points between are packed.
+  r.skip(flags & kCurve ? size_t{points} * 12 : 12 + size_t{points - 1} * 4);
   if (!r.done() || !duration) return {};
   return duration * 1000LL;
 }

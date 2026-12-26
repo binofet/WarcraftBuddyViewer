@@ -793,6 +793,8 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
     send(op::SMSG_CLIENT_CONTROL_UPDATE, off);
   }
   if (calm_ && gait_->told_flags()) calm(opt_.guid);
+  // In flight no step follows until the landing. A sampled hop would put a walk in the place of the path.
+  if ((op == op::SMSG_MONSTER_MOVE || op == op::SMSG_MONSTER_MOVE_TRANSPORT) && mover_of(body).first == opt_.guid) own_steps_ = true;
 }
 
 // In combat the client lets no script show, hide or move its bars and raid groups. So the last one's would stay and the

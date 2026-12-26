@@ -285,6 +285,46 @@ def old_dies():
     r.close()
 
 
+def flights():
+    """Joined in the air: the rest of the path goes out as it came, and no hop follows it."""
+    def path(guid, op=0xDD):  # Three points ahead on a curve, a minute left.
+        seat = b"\1\x37\0" if op == 0x2AE else b""
+        return bytes([1, guid]) + seat + struct.pack("<B3fIBIII9f", 0, 8, 2, 60, 7, 0, 0x42000, 60000, 3, 100, 2, 60, 200, 2, 60, 300, 2, 60)
+
+    class Flyer(Source):
+        def snapshot(self, what):
+            self.x = getattr(self, "x", 0) + 8  # Yards between two samples at a flight's 32 a second.
+            seen = super().snapshot(what)
+            seen["self"] |= dict(x=self.x, z=60)
+            return seen
+
+        def packets(self, what):
+            if what == "packets-start" and self.ways["early"]: rows = [self.move(0)]
+            elif what != "packets-start" and not self.ways["early"] and not self.count: rows = [self.move(time.monotonic_ns() // 1_000_000)]
+            else: rows = []
+            return dict(nowMs=time.monotonic_ns() // 1_000_000, more=what == "packets-start", rows=rows)
+
+        def move(self, at):
+            self.count += 1
+            return dict(n=self.count, atMs=at, opcode=self.ways["op"], payload=base64.b64encode(path(self.ways["mover"], self.ways["op"])).decode())
+
+    for early, mover, op in ((True, 1, 0xDD), (False, 1, 0xDD), (False, 1, 0x2AE), (False, 2, 0xDD)):
+        a = Flyer(1, "Anna", early=early, mover=mover, op=op)
+        r = Run(a)
+        r.asked = a.asked.count("snapshot")
+        end = time.monotonic() + 20  # Only so that a failed test ends.
+        want = (op, path(mover, op))
+        while want not in r.got or a.asked.count("snapshot") < r.asked + 6:
+            if want not in r.got: r.asked = a.asked.count("snapshot")
+            assert time.monotonic() < end, (early, mover, op, [hex(o) for o, _ in r.got])
+            time.sleep(.005)
+        assert r.got.count(want) == 1
+        hops = [o for o, _ in r.got[r.got.index(want) + 1:] if o in (0xDD, 0xC7)]
+        # One sample may have been on its way when the path went out.
+        assert len(hops) > 2 if mover == 2 else len(hops) < 2, (early, mover, op, len(hops))
+        r.close()
+
+
 def slow_client():
     # It does not read. The old one has left only when all that was sent has gone out.
     a, b = Source(1, "Anna", size=4 << 20), Source(2, "Berta")
@@ -303,6 +343,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client, flights):
     test()
     print(test.__name__, "good", flush=True)
