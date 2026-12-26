@@ -52,8 +52,9 @@ local function settle(guid, name)
         for i = 1, NUM_CHAT_WINDOWS do _G["ChatFrame" .. i]:Clear() end
         GameTooltip:Hide()
         PlayerPortrait:SetTexture(nil)  -- Else the last one's face stays until the new one is loaded.
-        meter(guid, name)
     end
+    -- After a login too: what was saved under this name may be another's.
+    if shown ~= guid then meter(guid, name) end
     shown = guid
     writeName()
     writeSide()
