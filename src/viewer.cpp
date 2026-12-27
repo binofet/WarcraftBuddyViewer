@@ -821,6 +821,7 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
       Reader pet{body};
       uint32_t number = pet.u32();
       pet_names_[number] = pet.cstr();
+      name_pets(frame_);
     }
   }
   Reader r{body};
@@ -1002,10 +1003,29 @@ void Viewer::learn(const Frame& frame) {
     if (first) continue;
     std::string before = std::exchange(it->second, pet).name;
     if (pet.name.empty()) it->second.name = before;
-    // Its own name came after we had called it by its kind.
-    else if (pet.name != before)
-      send(op::SMSG_PET_NAME_QUERY_RESPONSE,
-           Writer().u32(static_cast<uint32_t>(guid >> 24 & 0xFFFFFF)).cstr(pet.name).u32(pet.named).u8(0));
+  }
+  name_pets(frame);
+}
+
+std::string Viewer::own_name(const Pet& pet, uint32_t number) const {
+  if (!pet.name.empty()) return pet.name;
+  auto it = pet_names_.find(number);
+  return it == pet_names_.end() ? "" : it->second;
+}
+
+// A pet called by its kind gets its own name when that comes. The client keeps the first name it is told for
+// a date, so the date moves on by one, as when a hunter renames a pet, and the client asks again.
+void Viewer::name_pets(const Frame& frame) {
+  for (const auto& [guid, shown] : frame.pets) {
+    auto told = pet_told_.find(guid);
+    auto known = pets_.find(guid);
+    if (told == pet_told_.end() || known == pets_.end()) continue;
+    std::string name = own_name(known->second, static_cast<uint32_t>(guid >> 24 & 0xFFFFFF));
+    if (name.empty() || name == told->second.name) continue;
+    told->second.name = name;
+    told->second.renamed = true;
+    constexpr uint16_t kPetNameTimestamp = 0x4c;
+    send(op::SMSG_UPDATE_OBJECT, one_value(guid, kPetNameTimestamp, told->second.date == shown.named ? shown.named + 1 : shown.named));
   }
 }
 
@@ -1122,8 +1142,7 @@ bool Viewer::answer(uint32_t op, ByteView body) {
     case op::CMSG_PET_NAME_QUERY: {
       uint64_t guid = Reader(body.subspan(4)).u64();
       const Pet* pet = pet_of(guid);
-      std::string name = pet ? pet->name : "";
-      if (auto it = pet_names_.find(entry); name.empty() && it != pet_names_.end()) name = it->second;
+      std::string name = pet ? own_name(*pet, entry) : "";
       // Until its own name is known it is called by its kind, as the client does with a creature.
       if (ByteView kind = pet ? creature_template(pet->entry) : ByteView{}; name.empty() && kind.size() > 4)
         name = Reader(kind.subspan(4)).cstr();
@@ -1132,10 +1151,14 @@ bool Viewer::answer(uint32_t op, ByteView body) {
           note("no name yet for pet %u, 0x%llx", entry, static_cast<unsigned long long>(guid));
         return false;
       }
-      note("pet %u, 0x%llx: %s, named %u%s", entry, static_cast<unsigned long long>(guid), name.c_str(), pet->named,
+      // The client takes only a name as old as the pet says its name is. For one that was renamed here that is
+      // one of two dates: ours, or the source's again once it has sent the pet anew. A wrong one makes it ask again.
+      PetTold& told = pet_told_[guid];
+      told.date = told.renamed && told.date == pet->named ? pet->named + 1 : pet->named;
+      told.name = name;
+      note("pet %u, 0x%llx: %s, named %u%s", entry, static_cast<unsigned long long>(guid), name.c_str(), told.date,
            frame_.pets.count(guid) ? "" : ", not in view");
-      // The client takes only a name as old as the pet says its name is.
-      send(key.first, Writer().u32(entry).cstr(name).u32(pet->named).u8(0));
+      send(key.first, Writer().u32(entry).cstr(name).u32(told.date).u8(0));
       return true;
     }
     case op::CMSG_CREATURE_QUERY: ready = creature_template(entry); break;

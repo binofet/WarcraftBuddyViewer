@@ -94,6 +94,8 @@ class Viewer {
   static Key told(uint16_t op, ByteView body);
   bool answer(uint32_t op, ByteView body);
   const Pet* pet_of(uint64_t guid) const;
+  std::string own_name(const Pet& pet, uint32_t number) const;
+  void name_pets(const Frame& frame);
 
   void lose(const std::string& why);  // The source.
   void end_source(const std::string& why);
@@ -168,6 +170,12 @@ class Viewer {
   std::map<uint64_t, Person> people_;
   std::map<uint64_t, Pet> pets_;                       // Every one a sample held, gone or not.
   std::map<uint32_t, std::string> pet_names_;          // By number: the server's own answers, as they came by.
+  struct PetTold {  // What the client was told last.
+    std::string name;
+    uint32_t date = 0;
+    bool renamed = false;
+  };
+  std::map<uint64_t, PetTold> pet_told_;
   std::map<Key, Bytes> answers_;                       // Of the server's, as they came by.
   std::map<Key, std::pair<uint32_t, Bytes>> open_;     // Asked and not answered yet.
   std::set<Key> no_template_;
