@@ -5,7 +5,7 @@
 server's answer to the client's question about it (SMSG_ITEM_QUERY_SINGLE_RESPONSE, SMSG_CREATURE_QUERY_RESPONSE, 3.3.5a).
 Two things need the client's own files and are left as the table has them: a spell's cooldown where the item names none,
 and class, picture and place where Item.dbc says otherwise.
---client: a folder with the client's Map.dbc, for the names of maps.
+--client: a folder with the client's Map.dbc and AreaTable.dbc, for the names of maps and the zone of each.
 --keep: a folder with earlier tables. Answers already in them stay as they are, and the differences are counted.
 """
 import argparse, ast, collections, gzip, re, struct
@@ -64,15 +64,26 @@ def creatures(world):
                   + struct.pack("<6I", *(wanted[e].get(k, 0) for k in range(6))) + struct.pack("<I", r["movementid"]))
 
 
-def maps(dbc):
-    """Number and English name of every map: columns 1 and 6 of Map.dbc."""
+def records(dbc):
+    """The records of a table of the client, and where its words begin."""
     data = dbc.read_bytes()
     magic, count, _, size, _ = struct.unpack_from("<4s4I", data)
     if magic != b"WDBC": raise SystemExit(f"{dbc} is not a table of the client")
-    words = 20 + count * size
-    for at in range(20, words, size):
+    return data, range(20, 20 + count * size, size), 20 + count * size
+
+
+def maps(client):
+    """Number, English name and zone of every map: columns 1 and 6 of Map.dbc, and the zone that AreaTable.dbc
+    (columns 1 to 3: number, map, the area it is part of) has for it. A map of several zones has none here: 0."""
+    zones = collections.defaultdict(list)
+    data, all_of_them, _ = records(client / "AreaTable.dbc")
+    for at in all_of_them:
+        area, where, part_of = struct.unpack_from("<3I", data, at)
+        if not part_of: zones[where].append(area)
+    data, all_of_them, words = records(client / "Map.dbc")
+    for at in all_of_them:
         number, name = struct.unpack_from("<I", data, at)[0], words + struct.unpack_from("<I", data, at + 20)[0]
-        yield number, data[name:data.index(b"\0", name)].decode()
+        yield number, data[name:data.index(b"\0", name)].decode(), zones[number][0] if len(zones[number]) == 1 else 0
 
 
 def read(path):
@@ -107,7 +118,7 @@ def main():
         write("items.gz", {r["entry"]: item(r) for r in rows(a.world / "item_template.sql")}, a)
         write("creatures.gz", dict(creatures(a.world)), a)
     if a.client:
-        lines = [f"{n}\t{name}\n" for n, name in maps(a.client / "Map.dbc")]
+        lines = [f"{n}\t{name}\t{zone}\n" for n, name, zone in maps(a.client)]
         (a.out / "maps.txt").write_text("".join(lines))
         print(f"maps.txt: {len(lines)} maps")
 

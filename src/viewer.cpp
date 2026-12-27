@@ -1056,7 +1056,8 @@ void Viewer::send_states(const Frame& frame) {
     scored_ = true;
     states_ = *frame.states;
     Writer w;
-    w.u32(frame.pose.map).u32(0).u32(0).u16(static_cast<uint16_t>(states_.size()));
+    // The client shows some lines of a score, as who carries a flag, only in the zone they belong to.
+    w.u32(frame.pose.map).u32(map_zone(frame.pose.map)).u32(0).u16(static_cast<uint16_t>(states_.size()));
     for (auto& [id, value] : states_) w.u32(id).u32(static_cast<uint32_t>(value));
     send(op::SMSG_INIT_WORLD_STATES, w.data());
     return;

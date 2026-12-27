@@ -67,7 +67,7 @@ The client asks about items and creatures that no packet has explained. The answ
 on; some names and loot lines are then missing.
 
 `tools/make_tables.py` makes them: items and creatures from AzerothCore's published world tables, the names of maps from
-your client's `Map.dbc`.
+your client's `Map.dbc`, and the zone of each from its `AreaTable.dbc`.
 
     tools/make_tables.py ~/.local/share/wb-view --world azerothcore/data/sql/base/db_world --client DIR
 

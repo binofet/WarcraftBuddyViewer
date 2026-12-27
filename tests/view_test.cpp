@@ -213,11 +213,12 @@ static void tables() {
   }
   gzclose(z);
   FILE* f = fopen((at + "/maps.txt").c_str(), "w");
-  fputs("5\tFirst Place\n55\tOther: Place\n", f);
+  fputs("5\tFirst Place\t38\n55\tOther: Place\n", f);
   fclose(f);
   CHECK(Reader(item_template(26)).u32() == 26 && item_template(26).size() == 8 && item_template(0).empty());
   CHECK(creature_template(3).empty());  // No such file: no answer, and no end either.
   CHECK(map_name(5) == "First Place" && map_name(55) == "Other: Place" && map_name(555) == "Unknown map (555)");
+  CHECK(map_zone(5) == 38 && map_zone(55) == 0 && map_zone(555) == 0);
   unlink((at + "/items.gz").c_str());
   unlink((at + "/maps.txt").c_str());
   rmdir(folder);

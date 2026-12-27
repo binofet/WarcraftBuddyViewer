@@ -80,6 +80,19 @@ class Table {
   std::unordered_map<uint32_t, ByteView> entries_;
 };
 
+// What stands behind a map's number: its name, and its zone after a tab.
+std::string_view map_line(uint32_t map) {
+  static const Bytes text = read_file("maps.txt");
+  std::string_view rest(reinterpret_cast<const char*>(text.data()), text.size());
+  std::string start = std::to_string(map) + "\t";
+  while (!rest.empty()) {
+    std::string_view line = rest.substr(0, rest.find('\n'));
+    rest.remove_prefix(std::min(rest.size(), line.size() + 1));
+    if (line.starts_with(start)) return line.substr(start.size());
+  }
+  return {};
+}
+
 }  // namespace
 
 ByteView item_template(uint32_t entry) {
@@ -93,13 +106,13 @@ ByteView creature_template(uint32_t entry) {
 }
 
 std::string map_name(uint32_t map) {
-  static const Bytes text = read_file("maps.txt");
-  std::string_view rest(reinterpret_cast<const char*>(text.data()), text.size());
-  std::string start = std::to_string(map) + "\t";
-  while (!rest.empty()) {
-    std::string_view line = rest.substr(0, rest.find('\n'));
-    rest.remove_prefix(std::min(rest.size(), line.size() + 1));
-    if (line.starts_with(start) && line.size() > start.size()) return std::string(line.substr(start.size()));
-  }
-  return "Unknown map (" + std::to_string(map) + ")";
+  std::string_view name = map_line(map);
+  name = name.substr(0, name.find('\t'));
+  return name.empty() ? "Unknown map (" + std::to_string(map) + ")" : std::string(name);
+}
+
+uint32_t map_zone(uint32_t map) {
+  std::string line(map_line(map));
+  size_t tab = line.find('\t');
+  return tab == std::string::npos ? 0 : static_cast<uint32_t>(strtoul(line.c_str() + tab + 1, nullptr, 10));
 }
