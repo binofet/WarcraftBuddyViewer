@@ -823,7 +823,9 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
   if (uint64_t mover = gait_->returns_control(op, body)) {
     send_then_take_control(op, body, mover);
   } else {
-    send(op, body);
+    Bytes heard;
+    if (moved_ && (op == op::SMSG_MESSAGECHAT || op == op::SMSG_GM_MESSAGECHAT)) heard = understood(body);
+    send(op, heard.empty() ? body : ByteView(heard));
     if (Key key = told(op, body); key.second) answers_[key] = Bytes(body.begin(), body.end());
     if (op == op::SMSG_PET_NAME_QUERY_RESPONSE && body.size() > 9) {  // Shorter: the server does not know it.
       Reader pet{body};
@@ -920,6 +922,26 @@ void Viewer::hear(ByteView body) {
     told_frames_ = text.starts_with(want + ' ') || text.starts_with(std::to_string(raid) + " - ");
   }
   if (told_name_ && told_frames_) fight_on();
+}
+
+// The client garbles speech in a language its character does not know, and learns which it knows only at a login. So
+// after a journey what the new one understands goes out in the language of all. What it does not stays foreign.
+Bytes Viewer::understood(ByteView body) const {
+  // The spell that is the knowledge of each language: Spell.dbc, effect 39, and the number of the language.
+  static constexpr std::pair<uint32_t, uint32_t> kTongues[] = {
+      {668, 7}, {669, 1}, {670, 3}, {671, 2}, {672, 6}, {813, 10}, {814, 11},
+      {816, 9}, {7340, 13}, {7341, 14}, {17737, 33}, {29932, 35}};
+  Reader r{body};
+  uint8_t kind = r.u8();
+  uint32_t tongue = r.u32();
+  if (!r.ok() || !tongue || !spells_) return {};
+  for (auto [spell, number] : kTongues)
+    if (number == tongue && std::binary_search(spells_->begin(), spells_->end(), spell)) {
+      Bytes all(body.begin(), body.end());
+      std::fill_n(all.begin() + sizeof kind, sizeof tongue, uint8_t{0});
+      return all;
+    }
+  return {};
 }
 
 // Without a login the client takes these only for a character that is already there.

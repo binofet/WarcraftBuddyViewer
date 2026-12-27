@@ -87,6 +87,7 @@ class Viewer {
   void learn(const Frame& frame);
   void send_group(const Group& group);
   void answer_invitation();
+  Bytes understood(ByteView body) const;  // Speech as this character hears it. Empty: as it is.
   void send_states(const Frame& frame);
 
   // Its questions.

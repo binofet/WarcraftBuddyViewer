@@ -552,6 +552,42 @@ def summons():
     r.close()
 
 
+def tongues():
+    """Speech garbles in the client that logged in with another side. What the new one knows it hears as everybody's."""
+    CHAT = 0x96
+    say = lambda tongue: bytes([1]) + struct.pack("<I", tongue) + b"Lok"
+    class Speaking(Source):
+        rows = []
+        def snapshot(self, what):
+            seen = super().snapshot(what)
+            seen["self"].update(knownSpells=[669, 17737])
+            return seen
+        def packets(self, what):
+            now, rows = time.monotonic_ns() // 1_000_000, []
+            if what != "packets-start":
+                for op, body in self.rows:
+                    self.count += 1
+                    rows.append(dict(n=self.count, atMs=now, opcode=op, payload=base64.b64encode(body).decode()))
+                self.rows = []
+            return dict(nowMs=now, more=what == "packets-start", rows=rows)
+
+    a, b = Speaking(1, "Anna"), Speaking(2, "Cora")
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    told = lambda: [struct.unpack_from("<I", body, 1)[0] for op, body in list(r.got) if op == CHAT]
+    end = time.monotonic() + 20  # Only so that a failed test ends.
+    def until(n):
+        while len(told()) < n: assert time.monotonic() < end, told(); time.sleep(.005)
+    a.rows = [(CHAT, say(1))]
+    until(1)
+    r.order(b.order(way="transfer"))
+    r.wait("attached live to Cora in")
+    b.rows = [(CHAT, say(n)) for n in (1, 7, 33, 0, 0xFFFFFFFF)]
+    until(6)
+    assert told() == [1, 0, 7, 0, 0, 0xFFFFFFFF], told()
+    r.close()
+
+
 def slow_client():
     # It does not read. The old one has left only when all that was sent has gone out.
     a, b = Source(1, "Anna", size=4 << 20), Source(2, "Berta")
@@ -570,6 +606,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, transfers, deaths, old_dies, holds, slow_client, flights, taxi, score, invitation, summons):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, holds, slow_client, flights, taxi, score, invitation, summons, tongues):
     test()
     print(test.__name__, "good", flush=True)
