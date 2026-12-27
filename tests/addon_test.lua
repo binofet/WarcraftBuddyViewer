@@ -1,5 +1,5 @@
 -- The two add-ons against a stock interface of a few lines. lua5.1 tests/addon_test.lua
-local frames, sent, hidden, me, class, raid, status, ghost = {}, {}, {}, "A", "WARRIOR", 0, nil, false
+local frames, sent, hidden, me, class, raid, ghost = {}, {}, {}, "A", "WARRIOR", 0, false
 local people = { A = { "Anna", "WARRIOR", "Orc" }, B = { "Bert", "SHAMAN", "Tauren" } }
 
 local function frame()
@@ -38,12 +38,12 @@ function UnitClass() return "Warrior", "WARRIOR" end
 function GetPlayerInfoByGUID(guid) local p = people[guid]; return p[2], p[2], p[3], p[3], 2, p[1], "" end
 function UnitIsPVPFreeForAll() return false end
 function UnitIsDeadOrGhost() return ghost end
-function GetReadyCheckStatus() return status end
 function GetNumRaidMembers() return raid end
 function GetRaidRosterInfo(i) return i == 2 and "Bert" or "Else", 0, 3 end
 function SendAddonMessage(what, text) sent[#sent + 1] = what .. " " .. text end
 function StaticPopup_Hide(which) hidden[which] = true end
-function hooksecurefunc() end
+local after = {}
+function hooksecurefunc(name, run) after[name] = run end
 function TotemFrame_Update() local _, c = UnitClass("player"); class = c; total = 1 end
 Recount = { db2 = {}, ResetData = function() end,
     FindOwnerPetFromGUID = function(_, pet) if pet == "pet" then return UnitName("player"), me end return "Else", "E" end }
@@ -57,7 +57,7 @@ assert(class == "WARRIOR" and Recount:FindOwnerPetFromGUID("pet") == "Anna")
 
 -- Another one, without a login, in a client that has no places for raid groups.
 fire("PLAYER_LEAVING_WORLD")
-assert(not StaticPopup1.shown and not StaticPopup2.shown and not GroupLootFrame1.shown and not ReadyCheckFrame.shown)
+assert(not StaticPopup1.shown and not StaticPopup2.shown and not GroupLootFrame1.shown)
 me, raid, sent, RaidPullout1.shown = "B", 15, {}, false
 fire("PLAYER_ENTERING_WORLD"); turn(); TotemFrame_Update()
 assert(table.concat(sent, "|") == "wb-shows Bert|wb-frames 15 -", table.concat(sent, "|"))
@@ -74,7 +74,5 @@ ghost = true; fire("PLAYER_ALIVE"); assert(not hidden.RESURRECT)
 ghost = false; fire("PLAYER_UNGHOST"); assert(hidden.RESURRECT and hidden.RESURRECT_NO_TIMER)
 fire("CHAT_MSG_SYSTEM", "Bert has come online."); assert(not hidden.DUEL_REQUESTED)
 fire("CHAT_MSG_SYSTEM", "Duel starting: 3"); assert(hidden.DUEL_REQUESTED)
-ReadyCheckFrame.shown, status = true, "waiting"
-fire("READY_CHECK_CONFIRM", "raid2", 1); assert(ReadyCheckFrame.shown)
-status = "ready"; fire("READY_CHECK_CONFIRM", "player", 1); assert(not ReadyCheckFrame.shown)
+ReadyCheckFrame.shown = true; after.ShowReadyCheck(); assert(not ReadyCheckFrame.shown)
 print("all good")

@@ -20,16 +20,13 @@ function on.CHAT_MSG_SYSTEM(text)
     if countdown and text and text:find(countdown) then StaticPopup_Hide("DUEL_REQUESTED") end
 end
 
-function on.READY_CHECK_CONFIRM()
-    local status = GetReadyCheckStatus("player")
-    if status == "ready" or status == "notready" then ReadyCheckFrame:Hide() end
-end
+-- Nobody tells the client what its own character answered. The line in the chat and the marks at the frames stay.
+hooksecurefunc("ShowReadyCheck", function() ReadyCheckFrame:Hide() end)
 
 -- What one was asked is nothing to the next one, or to the same one elsewhere.
 function on.PLAYER_LEAVING_WORLD()
     for i = 1, STATICPOPUP_NUMDIALOGS do _G["StaticPopup" .. i]:Hide() end
     for i = 1, NUM_GROUP_LOOT_FRAMES do _G["GroupLootFrame" .. i]:Hide() end
-    ReadyCheckFrame:Hide()
 end
 
 local f = CreateFrame("Frame")
