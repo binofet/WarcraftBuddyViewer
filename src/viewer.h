@@ -185,6 +185,7 @@ class Viewer {
   bool scored_ = false;  // The client knows whose score to draw.
   std::optional<std::map<uint32_t, int32_t>> states_seen_;
   std::optional<Group> group_;
+  bool summoned_ = false;  // Asked on screen to come, and not gone yet.
   std::optional<std::string> invited_by_;  // Asked on screen to join a group, and not answered yet.
   uint32_t group_counter_ = 0, walk_number_ = 1u << 24, walk_order_ = 0;
 

@@ -47,6 +47,32 @@ local function meter(guid, name)
     Recount:ResetData()
 end
 
+-- The meter calls the owner of the player's pet by the first one's name.
+if Recount and Recount.FindOwnerPetFromGUID then
+    local find = Recount.FindOwnerPetFromGUID
+    function Recount:FindOwnerPetFromGUID(...)
+        local owner, ownerGUID = find(self, ...)
+        if ownerGUID and ownerGUID == UnitGUID("player") then
+            local _, name = own()
+            owner = name or owner
+        end
+        return owner, ownerGUID
+    end
+end
+
+-- The totems under the player's frame give way to a pet, but not a shaman's. Which class it is, they ask of the client.
+if TotemFrame_Update then
+    setfenv(TotemFrame_Update, setmetatable({
+        UnitClass = function(unit)
+            if unit == "player" then
+                local _, _, class = own()
+                if class then return class, class end
+            end
+            return UnitClass(unit)
+        end,
+    }, { __index = _G, __newindex = _G }))
+end
+
 local function settle(guid, name)
     if shown and shown ~= guid then
         for i = 1, NUM_CHAT_WINDOWS do _G["ChatFrame" .. i]:Clear() end
@@ -74,13 +100,19 @@ telling:SetScript("OnUpdate", function(self)
 end)
 
 -- The stock raid groups come and go some frames after the group does, and in combat not at all. The viewer holds combat
--- back until they stand as they should, so it has to know how they stand.
+-- back until they stand as they should, so it has to know how they stand: 1 on screen, 0 not, - none are to come,
+-- because no places for them are saved.
 local frames
+local function placed()
+    local camera = WarcraftBuddyRecorderCamera
+    local places = RAID_PULLOUT_POSITIONS
+    return camera and camera.raidGroups or type(places) == "table" and next(places)
+end
 local watching = CreateFrame("Frame")
 watching:SetScript("OnUpdate", function()
-    local out = 0
+    local out = placed() and "0" or "-"
     for i = 1, NUM_RAID_PULLOUT_FRAMES or 0 do
-        if _G["RaidPullout" .. i]:IsShown() then out = 1 end
+        if _G["RaidPullout" .. i]:IsShown() then out = "1" end
     end
     local now = GetNumRaidMembers() .. " " .. out
     if now ~= frames then

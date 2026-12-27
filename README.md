@@ -60,6 +60,13 @@ nobody can order.
 
 With the add-on every entry, by either way, ends with the line `Client shows NAME`, which the client itself has sent.
 
+### Questions on screen
+
+Whoever is watched answers elsewhere, and the client closes a question only at a click or when its time is up. The viewer
+closes an invitation to a group once the group is there, and a summons once the journey is made: for those there is a
+packet. For being raised, a duel and a ready check there is none. The add-on in
+[client/WarcraftBuddyAnswers](client/WarcraftBuddyAnswers) closes those, and needs nothing else, so any client may have it.
+
 ## Tables of your own
 
 The client asks about items and creatures that no packet has explained. The answers are not part of this repository.

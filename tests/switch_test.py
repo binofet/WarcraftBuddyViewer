@@ -519,6 +519,39 @@ def invitation():
     r.close()
 
 
+def summons():
+    """Asked to come: the question closes with the journey, and with the next character."""
+    ASK, CANCEL, TELEPORT = 0x2AB, 0x424, 0xC7
+    class Asked(Source):
+        rows = []
+        def packets(self, what):
+            now, rows = time.monotonic_ns() // 1_000_000, []
+            if what != "packets-start":
+                for op, body in self.rows:
+                    self.count += 1
+                    rows.append(dict(n=self.count, atMs=now, opcode=op, payload=base64.b64encode(body).decode()))
+                self.rows = []
+            return dict(nowMs=now, more=what == "packets-start", rows=rows)
+
+    a, b = Asked(1, "Anna"), Asked(2, "Cora")
+    r = Run(a)
+    r.wait("attached live to Anna in")
+    told = lambda: [op for op, _ in list(r.got) if op in (ASK, CANCEL)]
+    end = time.monotonic() + 20  # Only so that a failed test ends.
+    def until(n):
+        while len(told()) < n: assert time.monotonic() < end, told(); time.sleep(.005)
+    ask = struct.pack("<QII", 9, 1519, 120000)
+    here = b"\x01\x01" + struct.pack("<IIHI4fI", 0, 0, 0, 5, 1.0, 2.0, 3.0, 0.0, 0)
+    a.rows = [(TELEPORT, here), (ASK, ask), (TELEPORT, here), (TELEPORT, here), (ASK, ask)]
+    until(3)
+    time.sleep(.5)
+    assert told() == [ASK, CANCEL, ASK], told()
+    r.order(b.order(way="transfer"))
+    until(4)
+    assert told()[3] == CANCEL, told()
+    r.close()
+
+
 def slow_client():
     # It does not read. The old one has left only when all that was sent has gone out.
     a, b = Source(1, "Anna", size=4 << 20), Source(2, "Berta")
@@ -537,6 +570,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, transfers, deaths, old_dies, holds, slow_client, flights, taxi, score, invitation):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, holds, slow_client, flights, taxi, score, invitation, summons):
     test()
     print(test.__name__, "good", flush=True)

@@ -536,7 +536,8 @@ void Viewer::leave() {
   number_ = 0;
   clock_us_ = INT64_MAX;
   last_due_us_ = INT64_MIN;
-  created_ = own_steps_ = gliding_ = false;
+  if (moved_ && summoned_) send(op::SMSG_SUMMON_CANCEL, {});
+  created_ = own_steps_ = gliding_ = summoned_ = false;
   gait_.reset();
   spells_.reset();
   states_.clear();
@@ -664,6 +665,11 @@ void Viewer::send_then_take_control(uint16_t op, ByteView body, uint64_t mover) 
   trace_out(op);
   if (opt_.trace) log_line("replay → viewer SMSG_CLIENT_CONTROL_UPDATE (local input off)");
   put(op, body);
+  // A summons is answered by going there. The client closes the question only at a click, or when told.
+  if (summoned_ && op == op::MSG_MOVE_TELEPORT_ACK && mover == opt_.guid) {
+    summoned_ = false;
+    put(op::SMSG_SUMMON_CANCEL, {});
+  }
   Bytes off = packed_guid(mover);
   off.push_back(0);
   put(op::SMSG_CLIENT_CONTROL_UPDATE, off);
@@ -847,6 +853,8 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
       break;
     case op::SMSG_GROUP_LIST: answer_invitation(); break;
     case op::SMSG_GROUP_CANCEL: invited_by_.reset(); break;
+    case op::SMSG_SUMMON_REQUEST: summoned_ = true; break;
+    case op::SMSG_SUMMON_CANCEL: summoned_ = false; break;
     case op::SMSG_LEARNED_SPELL:
     case op::SMSG_REMOVED_SPELL:
     case op::SMSG_SUPERCEDED_SPELL:
@@ -905,10 +913,11 @@ void Viewer::hear(ByteView body) {
   if (stage_ != Stage::Live) return;  // It may still be speaking of the last one.
   constexpr std::string_view kFrames = "wb-frames ";
   if (auto at = text.find(kFrames); at != std::string::npos) {
-    // How many are in the raid, and whether the raid groups are on screen.
+    // How many are in the raid, and whether the raid groups are on screen. "-": this client is to show none.
     size_t raid = group_ && group_->raid ? group_->members.size() + 1 : 0;
     std::string want = std::to_string(raid) + (raid ? " 1" : " 0");
-    told_frames_ = text.compare(at + kFrames.size(), want.size() + 1, want + ' ') == 0;
+    text = text.substr(at + kFrames.size());
+    told_frames_ = text.starts_with(want + ' ') || text.starts_with(std::to_string(raid) + " - ");
   }
   if (told_name_ && told_frames_) fight_on();
 }

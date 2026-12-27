@@ -1,0 +1,4 @@
+## Interface: 30300
+## Title: Warcraft Buddy Answers
+## Notes: Closes a question on screen once the character that is watched has answered it.
+Answers.lua
