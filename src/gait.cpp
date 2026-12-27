@@ -12,7 +12,7 @@ namespace {
 constexpr int64_t kHoleUs = 500'000;
 constexpr double kHoleYards = 5;
 
-// Steps, turns, pace and the heartbeat between them. Not swimming, flying, jumping or landing.
+// Steps, turns, pace and the heartbeat between them, and a swim that ends on the ground. Not flying, jumping or landing.
 bool walks(uint16_t op) {
   switch (op) {
     case op::MSG_MOVE_START_FORWARD:
@@ -31,6 +31,7 @@ bool walks(uint16_t op) {
     case op::MSG_MOVE_SET_WALK_MODE:
     case op::MSG_MOVE_SET_FACING:
     case op::MSG_MOVE_SET_PITCH:
+    case op::MSG_MOVE_STOP_SWIM:
     case op::MSG_MOVE_HEARTBEAT: return true;
     default: return false;
   }
@@ -40,7 +41,6 @@ bool walks(uint16_t op) {
 bool own_doing(uint16_t op) {
   switch (op) {
     case op::MSG_MOVE_START_SWIM:
-    case op::MSG_MOVE_STOP_SWIM:
     case op::MSG_MOVE_START_ASCEND:
     case op::MSG_MOVE_START_DESCEND:
     case op::MSG_MOVE_STOP_ASCEND:
@@ -261,7 +261,8 @@ std::optional<Packet> Gait::own(uint16_t op, ByteView body, int64_t at_us, int64
     spline_until_ = 0;
   }
   if (!present_ || !control_ || rooted_ || spline_ || knocked_) return {};
-  if (!ground || m->fall_time || !walks(op)) {
+  bool swims = m && m->swims();
+  if (!(ground && !m->fall_time && walks(op)) && !swims) {
     anchored_ = false;
     if (moving_) return place(last_, last_time_);
     return {};
@@ -279,7 +280,7 @@ std::optional<Packet> Gait::own(uint16_t op, ByteView body, int64_t at_us, int64
     double way = std::hypot(double{next.x} - before.x, double{next.y} - before.y, double{next.z} - before.z);
     if (way > 0 && (gap < 1000 || gap > kHoleUs || way > kHoleYards)) return place(next, m->time);
   }
-  moving_ = m->flags & moving::kDirections;
+  moving_ = m->flags & (moving::kDirections | (swims ? moving::kUpDown : 0));
   if (placed_ && (op == op::MSG_MOVE_HEARTBEAT || op == op::MSG_MOVE_SET_FACING))
     // These two move a placed character along but leave its legs standing. The packet of a start does not.
     if (uint16_t start = start_of(m->flags)) op = start;

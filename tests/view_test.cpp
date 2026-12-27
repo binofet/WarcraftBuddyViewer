@@ -129,6 +129,36 @@ static void landing() {
   CHECK(!walks_on(cut));
 }
 
+static void swimming() {
+  // Every packet of a swimmer goes on as it is, with its depth and pitch.
+  Gait g(kMe, 1);
+  g.server(op::SMSG_UPDATE_OBJECT, me_there(), 0);
+  uint32_t time = 0;
+  float x = 10, z = 3;
+  auto goes_on = [&](uint16_t op, uint32_t flags) {
+    Writer w;
+    put_guid(w.data(), kMe);
+    w.u32(flags).u16(0).u32(time += 200).f32(x += 1).f32(20).f32(z -= .5f).f32(1);
+    if (flags & moving::kSwimming) w.f32(-.4f);
+    w.u32(0);
+    auto p = g.own(op, w.data(), time * 1000LL, 0);
+    return p && p->op == op && p->body == w.data();
+  };
+  // A root stops one who moves, and only such a one.
+  auto stirs = [&] { return g.before(op::MSG_MOVE_ROOT, me_and({})).has_value(); };
+  CHECK(goes_on(op::MSG_MOVE_START_FORWARD, 1));
+  CHECK(goes_on(op::MSG_MOVE_START_SWIM, 0x200001));
+  CHECK(goes_on(op::MSG_MOVE_SET_PITCH, 0x200001));
+  CHECK(goes_on(op::MSG_MOVE_HEARTBEAT, 0x200001));
+  CHECK(goes_on(op::MSG_MOVE_STOP, 0x200000) && !stirs());
+  CHECK(goes_on(op::MSG_MOVE_START_ASCEND, 0x600000) && stirs());
+  CHECK(goes_on(op::MSG_MOVE_STOP_ASCEND, 0x200000) && !stirs());
+  CHECK(goes_on(op::MSG_MOVE_START_FORWARD, 0x200001));
+  CHECK(goes_on(op::MSG_MOVE_STOP_SWIM, 1));
+  CHECK(goes_on(op::MSG_MOVE_HEARTBEAT, 1));
+  CHECK(!goes_on(op::MSG_MOVE_START_SWIM, 1));  // Without the mark of a swimmer it does not fit.
+}
+
 static void letters() {
   auto j = Json::parse(R"({"a":[1,-2.5,"x\u00e9\n"],"g":"18410715276690588001","t":true,"n":null,"e":{}})");
   CHECK(j && (*j)["a"][size_t{0}].u32() == 1 && (*j)["a"][1].f32() == -2.5f && (*j)["a"][2].text == "x\xc3\xa9\n");
@@ -197,6 +227,7 @@ int main() {
   tables();
   walking();
   landing();
+  swimming();
   letters();
   people();
   login();
