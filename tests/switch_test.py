@@ -12,7 +12,7 @@ from client import Rc4, exactly, login, sha
 
 VIEWER = Path(sys.argv[1]).resolve()
 NOTIFY, LOGOUT, ENUM, VERIFY, TIME = 0x1CB, 0x4D, 0x3B, 0x236, 0x390
-PENDING, WORLD, BUTTONS, STATES = 0x3F, 0x3E, 0x129, 0x2C2
+PENDING, WORLD, BUTTONS, STATES, FAILED = 0x3F, 0x3E, 0x129, 0x2C2, 0x41
 
 
 class Source:
@@ -64,12 +64,12 @@ class Source:
 
 
 class Run:
-    def __init__(self, first, ip="127.0.0.1"):
+    def __init__(self, first, ip="127.0.0.1", more=()):
         self.dir = tempfile.TemporaryDirectory()
         self.log = Path(self.dir.name, "log")
         self.viewer = subprocess.Popen(
             [VIEWER, "--trace", "--observation-only", "--listen-ip", ip, "--auth-port", "0", "--world-port", "0", "--buddy-rpc-port", str(first.port),
-             "--buddy-session", first.ways["session"], "--buddy-guid", str(first.guid), "--buddy-name", first.name],
+             "--buddy-session", first.ways["session"], "--buddy-guid", str(first.guid), "--buddy-name", first.name, *more],
             stdin=subprocess.PIPE, stdout=open(self.log, "ab"), stderr=subprocess.STDOUT, env=dict(os.environ, WB_VIEW_NOTES=self.dir.name + "/notes"))
         self.got, self.reading = [], threading.Event()
         self.reading.set()
@@ -84,7 +84,7 @@ class Run:
         self.send(0x1ED, struct.pack("<II", 12340, 0) + b"OBSERVER\0" + bytes(4) + mine + bytes(20)
                   + sha(b"OBSERVER", bytes(4), mine, body[4:8], key) + bytes(4))
         self.enc, self.dec = Rc4("c2b3723cc6aed9b5343c53ee2f4367ce", key), Rc4("cc98ae04e897eaca12ddc09342915357", key)
-        self.guid = None
+        self.waits = False  # At its list it chooses nobody.
         threading.Thread(target=self.play, daemon=True).start()
 
     def text(self): return self.log.read_text()
@@ -114,7 +114,8 @@ class Run:
                 op, body = self.read()
                 self.got.append((op, body))
                 if op in (0xFD, LOGOUT): self.send(0x37)
-                if op == ENUM: self.send(0x3D, body[1:9])
+                if op == ENUM and not self.waits: self.send(0x3D, body[1:9])
+                if op == FAILED: self.send(0x37)
                 if op == WORLD: self.send(0xDC)
                 if op == TIME: self.send(0x391, body + bytes(4))
         except OSError: pass
@@ -285,6 +286,100 @@ def old_dies():
     r.close()
 
 
+def holds():
+    """With --hold the client outlives its source, and the next order goes on from wherever it is."""
+    a = Source(1, "Anna")
+    r = Run(a, more=["--hold"])
+    r.wait("attached live to Anna in")
+    r.wait("Observation verified")
+    held = 0
+
+    def hold(why):
+        nonlocal held
+        held += 1
+        r.wait("Holding: ", held)
+        assert re.findall("Holding: (.*)", r.text())[-1].startswith(why), r.text()[-2000:]
+        n = r.text().count("Observation verified")
+        r.send(0x1DC, struct.pack("<II", held, 0))  # A ping is answered.
+        while (0x1DD, struct.pack("<I", held)) not in r.got: time.sleep(.005)
+        time.sleep(.6)  # More than two samples.
+        assert r.text().count("Observation verified") == n and "feed stopped" not in r.text().split("Next")[0] and r.viewer.poll() is None
+
+    a.ways["dies_at"] = "now"
+    hold("")
+    # Refused while it holds: it says again that it does.
+    r.order(Source(2, "Berta", packets=False).order())
+    hold("")
+    assert re.search("Berta refused: the source has no packets\n.*Holding: ", r.text())
+    # The same character on another reader with another session, both ways; then a changed session, a changed map.
+    seen = 1
+    for way, end in (("logout", "session"), ("transfer", "map"), ("transfer", "session"), ("logout", "dies")):
+        again = Source(1, "Anna", session=f"later-{seen}")
+        m = len(r.got)
+        r.order(again.order(way=way))
+        seen += 1
+        r.wait("attached live to Anna in", seen)
+        assert (LOGOUT in [op for op, _ in r.got[m:]]) == (way == "logout")
+        while not whose(r.got[m:]): time.sleep(.005)
+        n = r.text().count("Observation verified")
+        r.wait("Observation verified", n + 1)
+        if end == "session": again.ways["session"] = "other"
+        elif end == "map":
+            real = again.snapshot
+            again.snapshot = lambda what: (lambda seen: seen["self"].update(mapId=1) or seen)(real(what))
+        else: again.ways["dies_at"] = "now"
+        hold({"session": "buddy session changed", "map": "the watched character changed maps", "dies": ""}[end])
+    # The new one dies on the way there: before the list, at the list, before the picture, in it, and after a transfer.
+    n = 0
+    for dies in ("describe", "list", "packets-start", "packets", "transfer"):
+        b = Source(2, "Berta")
+        if dies == "describe":
+            real = b.snapshot
+            def once(what, b=b, real=real):
+                b.ways["dies_at"] = "describe"
+                return real(what)
+            b.snapshot = once
+        elif dies == "list": r.waits = True
+        else: b.ways["dies_at"] = "packets-start" if dies == "transfer" else dies
+        r.order(b.order(way="transfer" if dies == "transfer" else "logout"))
+        if dies == "list":
+            m = r.text().count("SMSG_CHAR_ENUM")
+            while r.text().count("SMSG_CHAR_ENUM") == m: time.sleep(.005)
+            # Nothing is asked of a source while the client chooses. It chooses one that has gone meanwhile.
+            b.ways["dies_at"] = "now"
+            r.waits = False
+            r.send(0x3D, struct.pack("<Q", 2))
+        n += 1
+        r.wait("Next character Berta lost: ", n)
+        hold("")
+        if dies != "transfer":
+            r.order(Source(3, "Carla").order(way="transfer"))
+            r.wait("Carla refused: the client is not in the world", n)
+            hold("")
+        back = Source(1, "Anna", session=f"back-{n}")
+        m = len(r.got)
+        r.order(back.order())
+        seen += 1
+        r.wait("attached live to Anna in", seen)
+        while not whose(r.got[m:]): time.sleep(.005)
+        assert set(whose(r.got[m:])) == {"1"}
+        back.ways["dies_at"] = "now"
+        hold("")
+    # The client itself goes: that is the end, as ever.
+    r.sock.shutdown(socket.SHUT_RDWR)
+    assert r.viewer.wait(20) == 1 and "live buddy feed stopped: the client has gone" in r.text()
+    r.close()
+    # Nobody can order any more: then so is the loss of the source.
+    a = Source(1, "Anna")
+    r = Run(a, more=["--hold"])
+    r.wait("attached live to Anna in")
+    a.ways["dies_at"] = "now"
+    r.wait("Holding: ")
+    r.viewer.stdin.close()
+    assert r.viewer.wait(20) == 1
+    r.close()
+
+
 def flights():
     """Joined in the air: the rest of the path goes out as it came, and no hop follows it."""
     def path(guid, op=0xDD):  # Three points ahead on a curve, a minute left.
@@ -409,6 +504,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, transfers, deaths, old_dies, slow_client, flights, taxi, score):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, holds, slow_client, flights, taxi, score):
     test()
     print(test.__name__, "good", flush=True)

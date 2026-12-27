@@ -16,7 +16,7 @@ Linux, CMake, a C++20 compiler, OpenSSL and zlib.
 
     wb-view --observation-only --buddy-rpc-port N --buddy-session ID --buddy-guid N --buddy-name NAME
             [--buddy-gender male|female] [--listen-ip 127.x.x.x] [--auth-port 3724] [--world-port 18085]
-            [--viewer-watch-fd N] [--trace] [--keep-open]
+            [--viewer-watch-fd N] [--trace] [--keep-open] [--hold]
 
 The source answers `session.describe`, `buddy-world.snapshot` and `buddy-world.packets` over HTTP on loopback. A source
 that has none of the server's packets is refused at once. The program ends with 1 when the source, the session, the map
@@ -45,6 +45,18 @@ It then keeps what it learned at its login, and the add-on in [client/WarcraftBu
 puts right what of that can be seen: the name, the side, the group number, the damage meter, the chat, the bars. What
 stays the first one's: the tabs of the spell book, and what `UnitName`, `UnitClass`, `UnitRace` and `UnitFactionGroup`
 say of the player to other add-ons. The two ways may follow each other in any order; `"way": "logout"` is the default.
+
+### Holding the client between two characters
+
+With `--hold`, once somebody has been on screen, the end of the source is not the end of the program. It says
+`Holding: REASON`, keeps the client connected with its last picture, standing still, and waits for an order, for as long
+as it takes. An order that is refused, or whose character is lost on the way, leads back there, each time with that line.
+The same character may come again, with another session or on another map.
+
+A client that is not in the world then, at its character list or on a loading screen, can only be brought on by way of
+the list: `"way": "transfer"` is refused. If the character it chose there has gone, it shows "Login failed", and a press
+of Return clears that. The program still ends with 1 when the client goes, or when standard input is closed, for then
+nobody can order.
 
 With the add-on every entry, by either way, ends with the line `Client shows NAME`, which the client itself has sent.
 

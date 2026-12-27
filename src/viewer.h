@@ -28,6 +28,7 @@ struct Options {
   int auth_port = 3724, world_port = 18085;
   int watch_fd = -1;
   bool trace = false;
+  bool hold = false;  // The client outlives its source.
 };
 
 class Viewer {
@@ -49,6 +50,8 @@ class Viewer {
   // {"next": {"port": N, "characterGuid": "...", "sessionId": "...", "name": "...", "gender": "male"}}
   // The old one plays on until the new source has shown whom it was asked for. Then the client is logged out to its
   // character list, and all goes on as at the start.
+  // With --hold the old one's source may end before there is an order: the client then waits, with the last picture or
+  // at its character list, and is never told why.
   void read_orders();
   void take_order(const std::string& line);
   void on_next_step();
@@ -91,6 +94,9 @@ class Viewer {
   bool answer(uint32_t op, ByteView body);
 
   void lose(const std::string& why);  // The source.
+  void end_source(const std::string& why);
+  void forget_source();
+  void tell_held();
   void finish(const std::string& why);
 
   Options opt_;
@@ -120,6 +126,10 @@ class Viewer {
   bool moved_ = false;      // The one on screen came without a login.
   bool switching_ = false;  // From the yes to an order until the new character is on screen.
   int switches_ = 0;
+  std::string held_;       // Why there is no source, while the client waits for the next.
+  bool attached_ = false;  // Somebody has been on screen.
+  bool listed_ = false;    // Since its last logout the client has asked for its characters.
+  bool at_list_ = false;   // The order found it at its character list.
   int sample_step_ = 0;
   For sample_for_ = For::Start;
   std::deque<For> sample_next_;

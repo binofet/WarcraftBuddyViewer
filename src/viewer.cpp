@@ -21,6 +21,9 @@
 
 namespace {
 
+const std::string kStopped = "live buddy feed stopped: ";
+constexpr uint8_t kLoginFailed = 0x51;  // ResponseCodes: CHAR_LOGIN_FAILED.
+
 // Login, the session and map entry belong to this server, whatever the source lets through. All else passes.
 bool ours(uint16_t op) {
   switch (op) {
@@ -171,6 +174,40 @@ void Viewer::finish(const std::string& why) {
        seen_.asked, answers_.size(), sampling_.largest(), feeding_.largest());
 }
 
+// The source is no more. The client can wait for the next one, if somebody is there to name it.
+void Viewer::end_source(const std::string& why) {
+  if (!opt_.hold || !attached_ || !orders_) return finish(why);
+  if (switching_) log_line("Next character %s lost: %s", opt_.name.c_str(), why.c_str());
+  switching_ = false;
+  held_ = why.starts_with(kStopped) ? why.substr(kStopped.size()) : why;
+  forget_source();
+  sampling_.move_to(0);
+  feeding_.move_to(0);
+  if (stage_ == Stage::Live) {
+    land();  // Else it would run on, with the last step it was told of.
+  } else if (stage_ == Stage::Entering && !moved_) {
+    // It waits behind its loading screen for a world. Back to the list.
+    stage_ = Stage::Select;
+    send(op::SMSG_CHARACTER_LOGIN_FAILED, Writer().u8(kLoginFailed));
+  }
+  tell_held();
+}
+
+void Viewer::tell_held() {
+  log_line("Holding: %s", held_.c_str());
+  note("step: holding, %s", held_.c_str());
+}
+
+// What was asked of it, and what it said and nobody has seen.
+void Viewer::forget_source() {
+  rows_.clear();
+  lost_.clear();
+  sample_step_ = 0;
+  sample_next_.clear();
+  sample_again_.reset();
+  next_ask_us_ = INT64_MAX;
+}
+
 // What is already here is still shown.
 void Viewer::lose(const std::string& why) {
   if (lost_.empty()) lost_ = why;
@@ -215,7 +252,7 @@ int Viewer::run() {
     for (auto& c : logins_) watch(c->fd, POLLIN | (c->out.empty() ? 0 : POLLOUT));
 
     int64_t now = mono_us(), wake = INT64_MAX;
-    if ((stage_ == Stage::Live && lost_.empty()) || sample_again_)
+    if ((stage_ == Stage::Live && lost_.empty() && held_.empty()) || sample_again_)
       if (!sampling_.busy()) wake = std::min(wake, next_sample_us_);
     if (!feeding_.busy()) wake = std::min(wake, next_ask_us_);
     if (!rows_.empty() && out_.empty() && stage_ == Stage::Live)
@@ -266,7 +303,7 @@ int Viewer::run() {
         For what = *sample_again_;
         sample_again_.reset();
         sample(what);
-      } else if (stage_ == Stage::Live && lost_.empty()) {
+      } else if (stage_ == Stage::Live && lost_.empty() && held_.empty()) {
         next_sample_us_ = std::max(next_sample_us_ + kSampleUs, now);
         sample(For::Beside);
       }
@@ -275,7 +312,8 @@ int Viewer::run() {
     if (stage_ == Stage::Live) play();
     if (stage_ == Stage::Leaving && out_.empty()) leave();
     // While another is asked for, its answer decides whether this was the end.
-    if (!lost_.empty() && !next_ && (rows_.empty() || stage_ != Stage::Live)) finish(lost_);
+    if (!lost_.empty() && !next_ && (rows_.empty() || stage_ != Stage::Live)) end_source(lost_);
+    if (!held_.empty() && !orders_ && !next_) finish(kStopped + held_);  // Nobody can ask for another any more.
   }
   return 1;  // A take has no good end of its own: the recorder stops it, or something was lost.
 }
@@ -297,7 +335,7 @@ void Viewer::sample(For what) {
 void Viewer::on_sample_step() {
   std::string why;
   auto reply = sampling_.take(why);
-  if (!reply) return lose("live buddy feed stopped: " + why);
+  if (!reply) return lose(kStopped + why);
   if (sample_step_ == 2) {
     sample_ = std::move(*reply);
     sample_step_ = 3;
@@ -305,9 +343,9 @@ void Viewer::on_sample_step() {
   }
   if ((*reply)["characterGuid"].u64() != opt_.guid || (*reply)["sessionId"].text != opt_.session ||
       !(*reply)["observationOnly"].truth())
-    return finish("live buddy feed stopped: buddy session changed");
+    return end_source(kStopped + "buddy session changed");
   if (!(*reply)["packets"].truth())
-    return finish("live buddy feed stopped: the watched character's client is too old, it does not pass on the server's packets");
+    return end_source(kStopped + "the watched character's client is too old, it does not pass on the server's packets");
   if (sample_step_ == 1) {
     sample_step_ = 2;
     return sampling_.ask("buddy-world.snapshot", "{}");
@@ -356,7 +394,7 @@ void Viewer::ask_packets(bool start) {
 void Viewer::on_packets() {
   std::string why;
   auto reply = feeding_.take(why);
-  if (!reply) return lose("live buddy feed stopped: " + why);
+  if (!reply) return lose(kStopped + why);
   int64_t now = mono_us();
   // Source and viewer share this machine's clock, but an answer takes its time. The quickest one knows best.
   if (const Json& at = (*reply)["nowMs"]) clock_us_ = std::min(clock_us_, now - at.i64() * 1000);
@@ -421,7 +459,8 @@ void Viewer::take_order(const std::string& line) {
   next_ = next;
   uint64_t port = to["port"].u64();
   if (!plain || !known_way || !next.guid || next.session.empty() || !port || port > 65535) return refuse_next("the order is not complete");
-  if (stage_ != Stage::Live) return refuse_next("nobody is on screen yet");
+  if (stage_ != Stage::Live && held_.empty()) return refuse_next("nobody is on screen yet");
+  if (stage_ != Stage::Live && next.transfer) return refuse_next("the client is not in the world, only the way by logout is open");
   note("step: asked for the next character, %s %llu", next.name.c_str(), static_cast<unsigned long long>(next.guid));
   next_->port = static_cast<int>(port);
   next_->step = 1;
@@ -434,6 +473,7 @@ void Viewer::refuse_next(const std::string& why) {
   note("Next character %s refused: %s", next_->name.c_str(), why.c_str());
   next_.reset();
   asking_.move_to(0);
+  if (!held_.empty()) tell_held();
 }
 
 void Viewer::on_next_step() {
@@ -461,15 +501,12 @@ void Viewer::accept_next() {
   log_line("Next character %s accepted", next_->name.c_str());
   note("step: accepted, %zu packets of the old one not played, %zu bytes still on their way", rows_.size(), out_.size());
   switching_ = true;
+  at_list_ = stage_ == Stage::Select;
   stage_ = Stage::Leaving;
-  rows_.clear();
-  lost_.clear();
+  held_.clear();
+  forget_source();
   sampling_.move_to(next_->port);
   feeding_.move_to(next_->port);
-  sample_step_ = 0;
-  sample_next_.clear();
-  sample_again_.reset();
-  next_ask_us_ = INT64_MAX;
 }
 
 // The client has everything of the old one's. It keeps names and other answers over a logout, and so do we.
@@ -509,6 +546,11 @@ void Viewer::leave() {
   }
   group_.reset();
   stage_ = Stage::Select;
+  if (at_list_) {
+    if (listed_) sample(For::List);  // It has asked already.
+    return;
+  }
+  listed_ = false;
   send(op::SMSG_LOGOUT_COMPLETE, {});
 }
 
@@ -656,10 +698,17 @@ void Viewer::on_client(uint32_t op, ByteView body) {
   switch (op) {
     case op::CMSG_CHAR_ENUM:
       note("step: asked for its characters");
-      if (stage_ == Stage::Select) sample(For::List);
+      if (stage_ == Stage::Select || stage_ == Stage::Leaving) listed_ = true;  // While one is held it waits for the next.
+      if (stage_ == Stage::Select && held_.empty()) sample(For::List);
       break;
     case op::CMSG_PLAYER_LOGIN:
       if (stage_ != Stage::Select) break;
+      if (opt_.hold && attached_ && (!held_.empty() || body.size() != 8 || Reader(body).u64() != opt_.guid)) {
+        // Chosen from the list of one that is gone.
+        note("step: a character chosen that is gone");
+        send(op::SMSG_CHARACTER_LOGIN_FAILED, Writer().u8(kLoginFailed));
+        break;
+      }
       if (body.size() != 8 || Reader(body).u64() != opt_.guid)
         return finish("viewer selected a character outside the observed session");
       stage_ = Stage::Entering;
@@ -670,7 +719,7 @@ void Viewer::on_client(uint32_t op, ByteView body) {
       if (stage_ != Stage::Moving) break;
       stage_ = Stage::Entering;
       note("step: the client is in the new world");
-      sample(For::Enter);
+      if (held_.empty()) sample(For::Enter);
       break;
     case op::CMSG_MESSAGECHAT: hear(body); break;
     case op::CMSG_TIME_SYNC_RESP: note("step: the client keeps time"); break;
@@ -728,6 +777,7 @@ void Viewer::attach() {
   log_line("Viewer attached live to %s in %s", opt_.name.c_str(), map_name(frame_.pose.map).c_str());
   note("step: attached");
   switching_ = false;
+  attached_ = true;
   stage_ = Stage::Live;
   next_sample_us_ = mono_us() + kSampleUs;
 }
@@ -873,7 +923,7 @@ void Viewer::land() {
 
 void Viewer::beside(const Frame& next) {
   if (next.pose.map != frame_.pose.map)
-    return finish("live buddy feed stopped: the watched character changed maps");
+    return end_source(kStopped + "the watched character changed maps");
   Frame before = std::move(frame_);
   frame_ = next;
   int64_t since_us = std::max(mono_us() - std::exchange(frame_us_, mono_us()), kSampleUs / 2);

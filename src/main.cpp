@@ -15,7 +15,7 @@ namespace {
           "%s\n"
           "usage: wb-view --observation-only --buddy-rpc-port N --buddy-session ID --buddy-guid N --buddy-name NAME\n"
           "         [--buddy-gender male|female] [--listen-ip 127.x.x.x] [--auth-port 3724] [--world-port 18085]\n"
-          "         [--viewer-watch-fd N] [--trace] [--keep-open]\n",
+          "         [--viewer-watch-fd N] [--trace] [--keep-open] [--hold]\n",
           why.c_str());
   exit(2);
 }
@@ -36,8 +36,10 @@ int main(int argc, char** argv) {
     }
     // Logging the packets' names, staying in the world and showing nothing but the observation: all it can do, or
     // all it has to be told.
-    if (key == "trace" || key == "keep-open" || key == "observation-only") {
-      if (key == "trace") opt.trace = !given || value == "true" || value == "1";
+    if (key == "trace" || key == "keep-open" || key == "observation-only" || key == "hold") {
+      bool yes = !given || value == "true" || value == "1";
+      if (key == "trace") opt.trace = yes;
+      if (key == "hold") opt.hold = yes;
       continue;
     }
     if (!given) {
