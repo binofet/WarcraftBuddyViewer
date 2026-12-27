@@ -817,6 +817,11 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
   } else {
     send(op, body);
     if (Key key = told(op, body); key.second) answers_[key] = Bytes(body.begin(), body.end());
+    if (op == op::SMSG_PET_NAME_QUERY_RESPONSE && body.size() > 9) {  // Shorter: the server does not know it.
+      Reader pet{body};
+      uint32_t number = pet.u32();
+      pet_names_[number] = pet.cstr();
+    }
   }
   Reader r{body};
   switch (op) {
@@ -992,6 +997,16 @@ void Viewer::learn(const Frame& frame) {
     it->second = p;
     send(op::SMSG_NAME_QUERY_RESPONSE, name_reply(p));
   }
+  for (const auto& [guid, pet] : frame.pets) {
+    auto [it, first] = pets_.emplace(guid, pet);
+    if (first) continue;
+    std::string before = std::exchange(it->second, pet).name;
+    if (pet.name.empty()) it->second.name = before;
+    // Its own name came after we had called it by its kind.
+    else if (pet.name != before)
+      send(op::SMSG_PET_NAME_QUERY_RESPONSE,
+           Writer().u32(static_cast<uint32_t>(guid >> 24 & 0xFFFFFF)).cstr(pet.name).u32(pet.named).u8(0));
+  }
 }
 
 void Viewer::send_group(const Group& group) {
@@ -1076,10 +1091,22 @@ Viewer::Key Viewer::told(uint16_t op, ByteView body) {
   }
 }
 
+// The client asks once more for a pet that has just gone, and until that is answered it asks nothing
+// about the same pet called anew, which it then calls "Unknown" for good. So none is forgotten, and one
+// never seen is answered for by the same pet under another guid: bits 24 to 47 are the pet's number.
+const Pet* Viewer::pet_of(uint64_t guid) const {
+  if (auto it = pets_.find(guid); it != pets_.end()) return &it->second;
+  const Pet* newest = nullptr;
+  for (const auto& [other, pet] : pets_)
+    if (other >> 24 == guid >> 24 && (!newest || pet.named > newest->named)) newest = &pet;
+  return newest;
+}
+
 // Kept open if there is no answer yet: the client asks once and calls them "Unknown" for good.
 bool Viewer::answer(uint32_t op, ByteView body) {
   Key key = asked(op, body);
-  if (auto it = answers_.find(key); it != answers_.end()) {
+  // A pet's old answer is no good after it was called anew: only the name in it is (pet_names_).
+  if (auto it = answers_.find(key); it != answers_.end() && op != op::CMSG_PET_NAME_QUERY) {
     send(key.first, Bytes(it->second));
     return true;
   }
@@ -1093,15 +1120,20 @@ bool Viewer::answer(uint32_t op, ByteView body) {
       return true;
     }
     case op::CMSG_PET_NAME_QUERY: {
-      auto it = frame_.pets.find(Reader(body.subspan(4)).u64());
-      if (it == frame_.pets.end()) return false;
-      std::string name = it->second.name;
+      uint64_t guid = Reader(body.subspan(4)).u64();
+      const Pet* pet = pet_of(guid);
+      std::string name = pet ? pet->name : "";
+      if (auto it = pet_names_.find(entry); name.empty() && it != pet_names_.end()) name = it->second;
       // Until its own name is known it is called by its kind, as the client does with a creature.
-      if (ByteView kind = creature_template(it->second.entry); name.empty() && kind.size() > 4)
+      if (ByteView kind = pet ? creature_template(pet->entry) : ByteView{}; name.empty() && kind.size() > 4)
         name = Reader(kind.subspan(4)).cstr();
-      if (name.empty()) return false;
+      if (!pet || name.empty()) {
+        if (no_template_.insert(key).second)
+          note("no name yet for pet %u, 0x%llx", entry, static_cast<unsigned long long>(guid));
+        return false;
+      }
       // The client takes only a name as old as the pet says its name is.
-      send(key.first, Writer().u32(entry).cstr(name).u32(it->second.named).u8(0));
+      send(key.first, Writer().u32(entry).cstr(name).u32(pet->named).u8(0));
       return true;
     }
     case op::CMSG_CREATURE_QUERY: ready = creature_template(entry); break;
