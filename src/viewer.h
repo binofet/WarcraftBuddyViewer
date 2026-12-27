@@ -70,6 +70,7 @@ class Viewer {
   void read_world();
   void flush_world();
   void on_auth(ByteView body);
+  void let_in();
   void on_client(uint32_t op, ByteView body);
   void send(uint16_t op, ByteView body);
   void send_then_take_control(uint16_t op, ByteView body, uint64_t mover);
@@ -141,6 +142,8 @@ class Viewer {
   enum class Stage { Auth, Select, Moving, Entering, Picture, Live, Leaving };
   Stage stage_ = Stage::Auth;
   uint32_t auth_seed_ = 0;
+  int64_t let_in_us_ = INT64_MAX;  // When it is told that it may enter.
+  Bytes addons_;                   // And what of its add-ons.
   std::optional<Rc4> to_client_, from_client_;
   Bytes in_, out_;
   size_t in_clear_ = 0;  // Bytes at the front of in_ already deciphered.

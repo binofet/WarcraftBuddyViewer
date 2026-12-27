@@ -22,6 +22,10 @@
 namespace {
 
 const std::string kStopped = "live buddy feed stopped: ";
+// An answer in the same millisecond as the client's proof can come before the client has its header cipher on. It then
+// waits for ever, and saying it again does not help. Counted with the real client on 26 December 2026: 4 of 90 logins hung
+// when answered at once, none of 296 with this wait.
+constexpr int64_t kLetInUs = 100'000;
 constexpr uint8_t kLoginFailed = 0x51;  // ResponseCodes: CHAR_LOGIN_FAILED.
 
 // Login, the session and map entry belong to this server, whatever the source lets through. All else passes.
@@ -255,6 +259,7 @@ int Viewer::run() {
     if ((stage_ == Stage::Live && lost_.empty() && held_.empty()) || sample_again_)
       if (!sampling_.busy()) wake = std::min(wake, next_sample_us_);
     if (!feeding_.busy()) wake = std::min(wake, next_ask_us_);
+    wake = std::min(wake, let_in_us_);
     if (!rows_.empty() && out_.empty() && stage_ == Stage::Live)
       wake = std::min(wake, std::max(last_due_us_, clock_us_ + rows_.front().at_us + kDelayUs));
     timespec wait{}, *limit = nullptr;
@@ -309,6 +314,7 @@ int Viewer::run() {
       }
     }
     if (!feeding_.busy() && now >= next_ask_us_) ask_packets(false);
+    if (now >= let_in_us_) let_in();
     if (stage_ == Stage::Live) play();
     if (stage_ == Stage::Leaving && out_.empty()) leave();
     // While another is asked for, its answer decides whether this was the end.
@@ -680,8 +686,14 @@ void Viewer::on_auth(ByteView body) {
   from_client_ = header_cipher(*login_.key, false);
   stage_ = Stage::Select;
   note("step: let into the world, now to choose a character");
+  addons_ = addon_reply(body.subspan(body.size() - r.remaining()));
+  let_in_us_ = mono_us() + kLetInUs;
+}
+
+void Viewer::let_in() {
+  let_in_us_ = INT64_MAX;
   send(op::SMSG_AUTH_RESPONSE, Writer().u8(0x0c).zeros(9).u8(2));  // Let in, no billing, Wrath of the Lich King.
-  send(op::SMSG_ADDON_INFO, addon_reply(body.subspan(body.size() - r.remaining())));
+  send(op::SMSG_ADDON_INFO, addons_);
   send(op::SMSG_CLIENTCACHE_VERSION, Writer().u32(0));
   send(op::SMSG_TUTORIAL_FLAGS, Bytes(32, 0xff));  // All of them seen.
 }
