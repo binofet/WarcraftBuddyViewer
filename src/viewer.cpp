@@ -545,12 +545,14 @@ void Viewer::leave() {
   if (moved_) {
     // Out of the old one's group now, while nobody looks: the client writes a line for each member.
     if (group_) send_group(Group{});
+    answer_invitation();  // The next one was not asked. A logout closes the question by itself.
     stage_ = Stage::Moving;
     send(op::SMSG_TRANSFER_PENDING, Writer().u32(to.map));
     send(op::SMSG_NEW_WORLD, Writer().u32(to.map).f32(to.x).f32(to.y).f32(to.z).f32(to.o));
     return;
   }
   group_.reset();
+  invited_by_.reset();
   stage_ = Stage::Select;
   if (at_list_) {
     if (listed_) sample(For::List);  // It has asked already.
@@ -840,6 +842,11 @@ void Viewer::relay(uint16_t op, ByteView body, bool own, int64_t at_us, int64_t 
       states_[id] = static_cast<int32_t>(r.u32());
       break;
     }
+    case op::SMSG_GROUP_INVITE:
+      if (r.u8()) invited_by_ = r.cstr();  // Else only "has invited you", without a question.
+      break;
+    case op::SMSG_GROUP_LIST: answer_invitation(); break;
+    case op::SMSG_GROUP_CANCEL: invited_by_.reset(); break;
     case op::SMSG_LEARNED_SPELL:
     case op::SMSG_REMOVED_SPELL:
     case op::SMSG_SUPERCEDED_SPELL:
@@ -1030,6 +1037,11 @@ void Viewer::name_pets(const Frame& frame) {
   }
 }
 
+// The character accepted with a click of its own. This client saw none, and its question would stand there for a minute.
+void Viewer::answer_invitation() {
+  if (auto by = std::exchange(invited_by_, {})) send(op::SMSG_GROUP_CANCEL, Writer().cstr(*by));
+}
+
 void Viewer::send_group(const Group& group) {
   std::optional<Group> before = std::exchange(group_, group);
   if (!before && !group.in_group) return;
@@ -1043,7 +1055,10 @@ void Viewer::send_group(const Group& group) {
   for (const Member& m : group.members)
     if (const Member* o = old(m.guid); !o || static_cast<const Person&>(*o) != m)
       send(op::SMSG_NAME_QUERY_RESPONSE, name_reply(m));
-  if (!before || !same_list(*before, group)) send(op::SMSG_GROUP_LIST, group_list(group, ++group_counter_));
+  if (!before || !same_list(*before, group)) {
+    send(op::SMSG_GROUP_LIST, group_list(group, ++group_counter_));
+    answer_invitation();
+  }
   for (const Member& m : group.members)
     if (const Member* o = old(m.guid); !o || *o != m) send(op::SMSG_PARTY_MEMBER_STATS, member_stats(m));
 }

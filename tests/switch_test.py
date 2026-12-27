@@ -486,6 +486,39 @@ def score():
     r.close()
 
 
+def invitation():
+    """Asked to join a group: the question closes with the group, however that is told, and with the next character."""
+    ask = lambda yes: bytes([yes]) + b"Bert\0" + bytes(9)
+    LIST, INVITE, CANCEL = 0x7D, 0x6F, 0x71
+    class Asked(Source):
+        rows = []
+        def packets(self, what):
+            now, rows = time.monotonic_ns() // 1_000_000, []
+            if what != "packets-start":
+                for op, body in self.rows:
+                    self.count += 1
+                    rows.append(dict(n=self.count, atMs=now, opcode=op, payload=base64.b64encode(body).decode()))
+                self.rows = []
+            return dict(nowMs=now, more=what == "packets-start", rows=rows)
+
+    a, b = Asked(1, "Anna"), Asked(2, "Cora")
+    r = Run(a)
+    told = lambda: [(op, body) for op, body in list(r.got) if op in (LIST, INVITE, CANCEL)]
+    end = time.monotonic() + 20  # Only so that a failed test ends.
+    def until(n):
+        while len(told()) < n: assert time.monotonic() < end, told(); time.sleep(.005)
+    group = bytes(28)
+    start = len(told())
+    a.rows = [(LIST, group), (INVITE, ask(0)), (LIST, group), (INVITE, ask(1)), (LIST, group), (LIST, group), (INVITE, ask(1))]
+    until(start + 8)
+    assert [op for op, _ in told()[start:]] == [LIST, INVITE, LIST, INVITE, LIST, CANCEL, LIST, INVITE], told()
+    assert told()[start + 5][1] == b"Bert\0"
+    r.order(b.order(way="transfer"))
+    until(start + 9)
+    assert told()[start + 8] == (CANCEL, b"Bert\0"), told()
+    r.close()
+
+
 def slow_client():
     # It does not read. The old one has left only when all that was sent has gone out.
     a, b = Source(1, "Anna", size=4 << 20), Source(2, "Berta")
@@ -504,6 +537,6 @@ def slow_client():
     r.close()
 
 
-for test in (refusals, order_of_lines, transfers, deaths, old_dies, holds, slow_client, flights, taxi, score):
+for test in (refusals, order_of_lines, transfers, deaths, old_dies, holds, slow_client, flights, taxi, score, invitation):
     test()
     print(test.__name__, "good", flush=True)
