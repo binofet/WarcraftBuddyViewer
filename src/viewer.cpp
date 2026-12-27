@@ -1025,6 +1025,7 @@ void Viewer::name_pets(const Frame& frame) {
     told->second.name = name;
     told->second.renamed = true;
     constexpr uint16_t kPetNameTimestamp = 0x4c;
+    note("pet 0x%llx is %s by its own name", static_cast<unsigned long long>(guid), name.c_str());
     send(op::SMSG_UPDATE_OBJECT, one_value(guid, kPetNameTimestamp, told->second.date == shown.named ? shown.named + 1 : shown.named));
   }
 }
