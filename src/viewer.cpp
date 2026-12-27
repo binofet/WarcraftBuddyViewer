@@ -1132,6 +1132,8 @@ bool Viewer::answer(uint32_t op, ByteView body) {
           note("no name yet for pet %u, 0x%llx", entry, static_cast<unsigned long long>(guid));
         return false;
       }
+      note("pet %u, 0x%llx: %s, named %u%s", entry, static_cast<unsigned long long>(guid), name.c_str(), pet->named,
+           frame_.pets.count(guid) ? "" : ", not in view");
       // The client takes only a name as old as the pet says its name is.
       send(key.first, Writer().u32(entry).cstr(name).u32(pet->named).u8(0));
       return true;
