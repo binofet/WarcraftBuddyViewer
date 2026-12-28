@@ -105,6 +105,11 @@ ByteView creature_template(uint32_t entry) {
   return table.find(entry);
 }
 
+ByteView object_template(uint32_t entry) {
+  static const Table table("objects.gz");
+  return table.find(entry);
+}
+
 std::string map_name(uint32_t map) {
   std::string_view name = map_line(map);
   name = name.substr(0, name.find('\t'));

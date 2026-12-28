@@ -1211,6 +1211,7 @@ bool Viewer::answer(uint32_t op, ByteView body) {
     }
     case op::CMSG_CREATURE_QUERY: ready = creature_template(entry); break;
     case op::CMSG_ITEM_QUERY_SINGLE: ready = item_template(entry); break;
+    case op::CMSG_GAMEOBJECT_QUERY: ready = object_template(entry); break;
     default: return false;
   }
   if (ready.empty()) {

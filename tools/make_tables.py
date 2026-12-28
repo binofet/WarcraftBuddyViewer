@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """make_tables.py OUT [--world DIR] [--client DIR] [--keep DIR] -- the tables of src/templates.h, from files of your own.
 
---world: AzerothCore's published world tables, data/sql/base/db_world. Every item and every kind of creature becomes the
-server's answer to the client's question about it (SMSG_ITEM_QUERY_SINGLE_RESPONSE, SMSG_CREATURE_QUERY_RESPONSE, 3.3.5a).
+--world: AzerothCore's published world tables, data/sql/base/db_world. Every item and every kind of creature and object
+becomes the server's answer to the client's question about it (SMSG_ITEM_QUERY_SINGLE_RESPONSE, SMSG_CREATURE_QUERY_RESPONSE,
+SMSG_GAMEOBJECT_QUERY_RESPONSE, 3.3.5a).
 Two things need the client's own files and are left as the table has them: a spell's cooldown where the item names none,
 and class, picture and place where Item.dbc says otherwise.
 --client: a folder with the client's Map.dbc and AreaTable.dbc, for the names of maps and the zone of each.
@@ -64,6 +65,19 @@ def creatures(world):
                   + struct.pack("<6I", *(wanted[e].get(k, 0) for k in range(6))) + struct.pack("<I", r["movementid"]))
 
 
+def objects(world):
+    """Chests, doors, ships. A ship's route is in its answer: without it the client shows no ship, and nobody aboard."""
+    wanted = collections.defaultdict(dict)
+    for r in rows(world / "gameobject_questitem.sql"): wanted[r["gameobjectentry"]][r["idx"]] = r["itemid"]
+    for r in rows(world / "gameobject_template.sql"):
+        e = r["entry"]
+        text = lambda n: (r[n] or "").encode() + b"\0"
+        yield e, (struct.pack("<3I", e, r["type"], r["displayid"]) + text("name") + bytes(3)
+                  + text("iconname") + text("castbarcaption") + text("unk1")
+                  + b"".join(struct.pack("<I", r[f"data{k}"] & 0xFFFFFFFF) for k in range(24)) + struct.pack("<f", r["size"])
+                  + struct.pack("<6I", *(wanted[e].get(k, 0) for k in range(6))))
+
+
 def records(dbc):
     """The records of a table of the client, and where its words begin."""
     data = dbc.read_bytes()
@@ -117,6 +131,7 @@ def main():
     if a.world:
         write("items.gz", {r["entry"]: item(r) for r in rows(a.world / "item_template.sql")}, a)
         write("creatures.gz", dict(creatures(a.world)), a)
+        write("objects.gz", dict(objects(a.world)), a)
     if a.client:
         lines = [f"{n}\t{name}\t{zone}\n" for n, name, zone in maps(a.client)]
         (a.out / "maps.txt").write_text("".join(lines))
