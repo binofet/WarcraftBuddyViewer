@@ -8,6 +8,7 @@
 
 namespace moving {
 inline constexpr uint32_t kDirections = 0xff;  // Forward, back, sideways, turning, pitching. Walking pace is not one.
+inline constexpr uint32_t kAboard = 0x200;
 inline constexpr uint32_t kRoot = 0x800;
 inline constexpr uint32_t kSpline = 0x08000000;
 inline constexpr uint32_t kSwimming = 0x200000;
@@ -29,6 +30,8 @@ struct Movement {
   bool finite = true;
   // On the ground, by its own legs: no fall, flight, water, ship or root.
   bool ground() const { return !(flags & ~(0x1ffu | moving::kPassive)) && !extra; }
+  // On a ship, a lift or a vehicle, moving with it. The packet names it and the place on it.
+  bool aboard() const { return flags & moving::kAboard && !(flags & ~(0x1ffu | moving::kAboard | moving::kPassive)) && !extra; }
   // In the water by itself: the packet carries depth and pitch, so another client swims the same line.
   bool swims() const { return flags & moving::kSwimming && !(flags & ~(0x1ffu | moving::kSwimming | moving::kUpDown)) && !extra; }
 };

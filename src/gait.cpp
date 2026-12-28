@@ -1,6 +1,7 @@
 #include "gait.h"
 
 #include <cmath>
+#include <utility>
 
 #include "log.h"
 #include "opcodes.h"
@@ -261,6 +262,17 @@ std::optional<Packet> Gait::own(uint16_t op, ByteView body, int64_t at_us, int64
     spline_until_ = 0;
   }
   if (!present_ || !control_ || rooted_ || spline_ || knocked_) return {};
+  if (m && m->aboard() && walks(op)) {
+    // As it is: the client ties the character to the ship it names, and the ship carries it between two packets.
+    last_ = m->pose;
+    last_.map = map_;
+    last_at_ = at_us;
+    last_time_ = m->time;
+    anchored_ = true;
+    moving_ = placed_ = false;
+    aboard_ = true;
+    return Packet{op, Bytes(body.begin(), body.end())};
+  }
   bool swims = m && m->swims();
   if (!(ground && !m->fall_time && walks(op)) && !swims) {
     anchored_ = false;
@@ -275,6 +287,7 @@ std::optional<Packet> Gait::own(uint16_t op, ByteView body, int64_t at_us, int64
   last_at_ = at_us;
   last_time_ = m->time;
   anchored_ = true;
+  if (std::exchange(aboard_, false)) return place(next, m->time);  // Off again. The old place is one on a ship that has sailed on.
   if (had) {
     // A packet that is only late stays what it is: to place a runner stops its legs.
     double way = std::hypot(double{next.x} - before.x, double{next.y} - before.y, double{next.z} - before.z);

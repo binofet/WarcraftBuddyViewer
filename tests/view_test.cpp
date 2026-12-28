@@ -159,6 +159,32 @@ static void swimming() {
   CHECK(!goes_on(op::MSG_MOVE_START_SWIM, 1));  // Without the mark of a swimmer it does not fit.
 }
 
+static void sailing() {
+  Gait g(kMe, 1);
+  g.server(op::SMSG_UPDATE_OBJECT, me_there(), 0);
+  auto at_sea = [](uint32_t time, float x, uint32_t flags = 0x200) {
+    Writer w;
+    put_guid(w.data(), kMe);
+    w.u32(flags).u16(0).u32(time).f32(x).f32(20).f32(3).f32(1);
+    put_guid(w.data(), 0x1fc0000000000003);
+    w.f32(5).f32(-7).f32(6).f32(0).u32(time).u8(0xff).u32(0);
+    return w.data();
+  };
+  auto same = [&](const Bytes& b, int64_t at_us) {
+    auto p = g.own(op::MSG_MOVE_HEARTBEAT, b, at_us, 0);
+    return p && p->op == op::MSG_MOVE_HEARTBEAT && p->body == b;
+  };
+  CHECK(g.own(op::MSG_MOVE_START_FORWARD, step(1, 0, 10), 0, 0));
+  // Every packet goes on as it is, however far the ship went since the last.
+  CHECK(same(at_sea(1000, 30), 1'000'000) && same(at_sea(2000, 60), 2'000'000));
+  CHECK(!g.before(op::MSG_MOVE_ROOT, me_and({})));
+  // Off again: placed ashore once, then it walks.
+  auto p = g.own(op::MSG_MOVE_HEARTBEAT, step(0, 2100, 62), 2'100'000, 0);
+  CHECK(p && p->op == op::MSG_MOVE_TELEPORT_ACK);
+  p = g.own(op::MSG_MOVE_START_FORWARD, step(1, 2200, 62), 2'200'000, 0);
+  CHECK(p && p->op == op::MSG_MOVE_START_FORWARD);
+}
+
 static void letters() {
   auto j = Json::parse(R"({"a":[1,-2.5,"x\u00e9\n"],"g":"18410715276690588001","t":true,"n":null,"e":{}})");
   CHECK(j && (*j)["a"][size_t{0}].u32() == 1 && (*j)["a"][1].f32() == -2.5f && (*j)["a"][2].text == "x\xc3\xa9\n");
@@ -229,6 +255,7 @@ int main() {
   walking();
   landing();
   swimming();
+  sailing();
   letters();
   people();
   login();

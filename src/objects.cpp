@@ -18,7 +18,7 @@ Movement read_movement(Reader& r) {
   m.extra = r.u16();
   m.time = r.u32();
   m.pose.x = f(), m.pose.y = f(), m.pose.z = f(), m.pose.o = f();
-  if (m.flags & 0x200) {  // On a ship, a lift or a vehicle.
+  if (m.flags & moving::kAboard) {  // On a ship, a lift or a vehicle.
     r.packed_guid();
     f(), f(), f(), f();
     r.skip(4 + 1);

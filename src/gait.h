@@ -44,7 +44,7 @@ class Gait {
   bool told_flags_ = false;
   uint32_t map_;
   bool present_ = false, control_ = true, rooted_ = false, knocked_ = false;
-  bool spline_ = false;
+  bool spline_ = false, aboard_ = false;
   int64_t spline_until_ = 0;  // Zero: its end is not known.
   bool anchored_ = false, moving_ = false;
   bool placed_ = false;  // Standing where it was placed. Only a start makes it run again.
