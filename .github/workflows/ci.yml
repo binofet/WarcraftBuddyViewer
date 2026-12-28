@@ -1,0 +1,25 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ g++-mingw-w64-i686-posix pkg-config ffmpeg libssl-dev zlib1g-dev libavformat-dev libavcodec-dev libavutil-dev
+      - name: The viewer
+        run: cmake -S . -B build && cmake --build build -j"$(nproc)" && ctest --test-dir build --output-on-failure
+      - name: Drawing without a screen
+        run: make -C gpu BUILD="$RUNNER_TEMP/gpu" test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu
+          path: |
+            ${{ runner.temp }}/gpu/d3d9.dll
+            ${{ runner.temp }}/gpu/libwb_gpu_capture.so
+            ${{ runner.temp }}/gpu/VkLayer_wb_gpu_capture.json
+            ${{ runner.temp }}/gpu/wb-scoped-input.exe

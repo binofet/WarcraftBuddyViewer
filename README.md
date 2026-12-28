@@ -91,3 +91,11 @@ Recordings can hold private talk. None belongs here.
 
 It replaces `observer-replay` of agent-wow. Its movement, login and answers follow that program in substance, under the
 MIT licence in [LICENSE-agent-wow.txt](LICENSE-agent-wow.txt).
+
+## gpu/: a game client without a screen
+
+The graphics part that goes with the viewer: a Direct3D 9 shim that lets a client draw without a window on a screen, at
+`WB_OFFSCREEN_FPS` pictures a second (30 unless set), and a Vulkan layer that takes the finished picture on the card.
+`make -C gpu test` builds both and runs the tests that need no card, no Wine and no game client. It was written for
+[agent-wow](https://github.com/binofet/agent-wow) and moved here; its licence is in `LICENSE-agent-wow.txt`, those of the
+parts it uses are named in `gpu/third_party.json`.
